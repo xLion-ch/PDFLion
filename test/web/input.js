@@ -33,6 +33,7 @@ export const FIRST_PAGE = '#viewerContainer .page[data-page-number="1"]';
  * @property {number} [tiltX]
  * @property {number} [tiltY]
  * @property {number} [identifier] a touch's, for Touch Events
+ * @property {"direct" | "stylus"} [touchType] a touch's, as Safari has it
  * @property {number} [wait] ms to wait before it
  */
 
@@ -110,6 +111,7 @@ export function dispatch(frame, selector, steps) {
         const identifier = step.identifier ?? pointerId;
         const started = /** @type {Element | undefined} */ (down.get(identifier)?.target);
         const changed = touch(identifier, started ?? under, x, y);
+        if (step.touchType) Object.defineProperty(changed, "touchType", { value: step.touchType });
         if (step.type === "touchstart" || step.type === "touchmove") down.set(identifier, changed);
         else down.delete(identifier);
         target = /** @type {Element} */ (changed.target);

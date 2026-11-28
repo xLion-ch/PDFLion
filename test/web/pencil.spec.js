@@ -354,6 +354,39 @@ test("a palm resting on the page while the pen draws scrolls nothing, nor does i
   expect(after.some(({ type, cancelled }) => type === "touchmove" && cancelled)).toBe(false);
 });
 
+test("the pen's own touches on a page start no pan in Pencil and Highlight, but fingers' do", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  /** @param {"stylus" | "direct"} touchType */
+  const startCancelled = async (touchType) => {
+    const [start] = await dispatch(frame, FIRST_PAGE, [
+      { type: "touchstart", at: [0.3, 0.3], identifier: 31, touchType },
+      { type: "touchend", at: [0.3, 0.3], identifier: 31, touchType },
+    ]);
+    return start.cancelled;
+  };
+  await frame.locator("#editorInkButton").tap();
+  // Its first stroke turns pen-only drawing on, after which fingers scroll.
+  await pencilStroke(frame, line([0.2, 0.3], [0.6, 0.3]));
+  expect(await penOnlyShown(frame)).toBe("true");
+  expect(await startCancelled("stylus")).toBe(true);
+  expect(await startCancelled("direct")).toBe(false);
+
+  await frame.locator("#editorHighlightButton").tap();
+  expect(await startCancelled("stylus")).toBe(true);
+  expect(await startCancelled("direct")).toBe(false);
+
+  // With no tool on, the pen scrolls as a finger does.
+  await frame.evaluate(() =>
+    PDFViewerApplication.eventBus.dispatch("switchannotationeditormode", { source: null, mode: 0 }),
+  );
+  await expect
+    .poll(() => frame.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode))
+    .toBe(0);
+  expect(await startCancelled("stylus")).toBe(false);
+});
+
 test("a pen draws nothing with no tool on", async ({ page }) => {
   const frame = await openPaper(page);
   await pencilStroke(frame, line([0.2, 0.3], [0.6, 0.4]));

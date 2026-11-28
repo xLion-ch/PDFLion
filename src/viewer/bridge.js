@@ -4629,6 +4629,10 @@
    * Safari sends too. Nor does a palm start pdf.js's pinch then, which would
    * end the stroke, nor does the pen's own touch with a palm already down.
    *
+   * Safari's pen touches on a page, by their `touchType`, have their default
+   * prevented from the start while one of those tools is on, or Safari would
+   * pan with the pen, as it does with fingers, and cancel the stroke.
+   *
    * It also keeps a pen from losing pdf.js's drawing: see followLostLifts().
    *
    * @param {any} app
@@ -4664,8 +4668,14 @@
         );
         const tool = app.pdfViewer?.annotationEditorMode;
         if (penDown !== null || (stylus && PEN_TOOLS.has(tool))) event.stopPropagation();
+        // The pages' touch-action lets fingers scroll, and the pen's own touch
+        // would too: Safari pans with it wherever the pages can scroll its way,
+        // and cancels its pointer after the stroke's first point. Cancelling
+        // its touchmoves comes too late for that, its touchstart doesn't.
+        const onPage = /** @type {any} */ (event.target)?.closest?.(PAGE);
+        if (stylus && onPage && PEN_TOOLS.has(tool) && event.cancelable) event.preventDefault();
       },
-      true,
+      { capture: true, passive: false },
     );
     window.addEventListener(
       "touchmove",
