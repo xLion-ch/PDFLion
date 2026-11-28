@@ -448,3 +448,38 @@ export async function sharedFile(page, index) {
   }, index);
   return { name, type, bytes: Buffer.from(base64, "base64") };
 }
+
+/**
+ * Drops files on an element, as dragging them from Files or Finder would,
+ * with the drag's own events and a DataTransfer that holds them.
+ *
+ * @param {Page | Frame} target the page or frame the element is in
+ * @param {string} selector the element's
+ * @param {{ path?: string, name?: string, type?: string, text?: string }[]} files
+ *   from disk by their path, or made of a text, with a type, PDF's if none
+ * @returns {Promise<boolean>} whether the drop's default was prevented, as a
+ *   page that takes it does
+ */
+export async function dropFiles(target, selector, files) {
+  const payload = await Promise.all(
+    files.map(async ({ path: file, name, type = "application/pdf", text }) => ({
+      name: name ?? path.basename(/** @type {string} */ (file)),
+      type,
+      base64: file ? (await fs.readFile(file)).toString("base64") : Buffer.from(text ?? "").toString("base64"),
+    })),
+  );
+  return target.locator(selector).evaluate((element, payload) => {
+    const dataTransfer = new DataTransfer();
+    for (const { name, type, base64 } of payload) {
+      const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+      dataTransfer.items.add(new File([bytes], name, { type }));
+    }
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const at = { clientX: left + width / 2, clientY: top + height / 2 };
+    const fire = (/** @type {string} */ type) =>
+      element.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, ...at }));
+    fire("dragenter");
+    fire("dragover");
+    return !fire("drop");
+  }, payload);
+}

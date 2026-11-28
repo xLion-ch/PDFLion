@@ -76,7 +76,13 @@ export function showDialog(text, { buttons, defaultButton, cancelButton = null, 
   dialog.append(form);
 
   return new Promise((resolve) => {
-    // Return in the text field chooses the default button, not the first.
+    // Return in the text field chooses the default button. The browser's
+    // own submission would press the first, which is Cancel.
+    field?.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      dialog.close(defaultButton);
+    });
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const submitter = /** @type {HTMLButtonElement | null} */ (event.submitter);
@@ -233,14 +239,21 @@ export function progress(message, onCancel) {
 /**
  * Shows a menu at a place in the page, as a popover, which a press outside
  * it or Esc closes, and so does the page losing the focus, as to a frame.
+ * Another menu closes first.
+ *
+ * It's a manual popover, which closes itself as an auto one would, but at a
+ * press rather than its release: WebKit dismisses an auto popover at the
+ * mouseup of the right click whose contextmenu event opened it, when it's
+ * in the same document, as the strip's tab menu is.
  *
  * @param {MenuItem[]} items
  * @param {{ x: number, y: number }} at
  */
 export function showMenu(items, { x, y }) {
+  closeMenus();
   const menu = element("div", "menu", "");
   menu.setAttribute("role", "menu");
-  menu.popover = "auto";
+  menu.popover = "manual";
   for (const item of items) {
     if (item.separator) {
       menu.append(element("div", "separator", ""));
@@ -282,15 +295,36 @@ export function showMenu(items, { x, y }) {
     event.preventDefault();
     next?.focus();
   });
-  const close = () => menu.hidePopover();
+  const listening = new AbortController();
+  const { signal } = listening;
+  const close = () => {
+    if (menu.matches(":popover-open")) menu.hidePopover();
+  };
   menu.addEventListener("toggle", (event) => {
     if (/** @type {ToggleEvent} */ (event).newState !== "closed") return;
-    window.removeEventListener("blur", close);
+    listening.abort();
     menu.remove();
   });
 
   document.body.append(menu);
   menu.showPopover();
+  // The press that opened the menu came before it, so it doesn't close it.
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (!(event.target instanceof Node && menu.contains(event.target))) close();
+    },
+    { capture: true, signal },
+  );
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+    },
+    { capture: true, signal },
+  );
   // Within the page, below and right of the place, or wherever it fits.
   const { width, height } = menu.getBoundingClientRect();
   const left = Math.max(4, Math.min(x, innerWidth - width - 4));
@@ -298,7 +332,7 @@ export function showMenu(items, { x, y }) {
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
   buttons()[0]?.focus();
-  window.addEventListener("blur", close);
+  window.addEventListener("blur", close, { signal });
 }
 
 /**
