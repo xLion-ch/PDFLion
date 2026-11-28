@@ -23,6 +23,11 @@ export default defineConfig({
   reporter: isCI ? [["list"], ["html", { open: "never", outputFolder: "../../playwright-report/web" }]] : "list",
   outputDir: "../../test-results/web",
   forbidOnly: isCI,
+  // GitHub's macOS runners have 3 CPUs, of which Playwright would take half,
+  // one worker, which runs the suite in about 30 minutes. Each test has a
+  // profile and files of its own, and those that swap or stop the app's
+  // files serve them on a port of their own, so two at once share nothing.
+  workers: isCI ? 2 : undefined,
   // WebKit on GitHub's macOS runners has left the service worker's first
   // registration unsettled, which never happens here, so CI tries a failed
   // test once more, and reports it as flaky if it then passes.
