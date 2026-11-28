@@ -212,7 +212,9 @@ jobs:
     name: web
     needs: pdfjs
     runs-on: macos-26
-    timeout-minutes: 30
+    # About 15 minutes with two workers, but WebKit's retries on CI can add
+    # some.
+    timeout-minutes: 45
     env:
       # Whether the build is deployed: only for a push to main.
       DEPLOY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
