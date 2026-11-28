@@ -188,6 +188,8 @@
     showOpenPanel,
     newDocument: () => send("newDocument"),
     showAbout: () => send("showAbout"),
+    /** @param {string} report the viewer's action log, which the shell shows */
+    showActionLog: (report) => send("actionLog", report),
   };
 
   /**

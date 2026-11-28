@@ -18,6 +18,11 @@ import { CANCEL, OK } from "../shared/wording.js";
  * @property {boolean} [destructive] whether the default button destroys
  *   something, which its colour shows
  * @property {string} [input] a text field's value, for a prompt
+ * @property {boolean} [log] whether the detail is a log, shown as it is,
+ *   line by line, and scrolling
+ * @property {(button: string) => void} [onChoose] called with the button
+ *   chosen, while the press that chose it still counts as the user's, as
+ *   writing the clipboard needs in Safari
  */
 
 /** How long a snackbar shows, in ms: longer with an action to take. */
@@ -35,7 +40,10 @@ let lastId = 0;
  *   chosen, or null if Esc dismissed it without a cancel button, and the
  *   text field's value
  */
-export function showDialog(text, { buttons, defaultButton, cancelButton = null, destructive = false, input }) {
+export function showDialog(
+  text,
+  { buttons, defaultButton, cancelButton = null, destructive = false, input, log = false, onChoose },
+) {
   const id = ++lastId;
   const dialog = document.createElement("dialog");
   dialog.className = "dialog";
@@ -45,7 +53,7 @@ export function showDialog(text, { buttons, defaultButton, cancelButton = null, 
   dialog.setAttribute("aria-labelledby", message.id);
   form.append(message);
   if (text.detail) {
-    const detail = element("p", "detail", text.detail);
+    const detail = element(log ? "pre" : "p", log ? "detail log" : "detail", text.detail);
     detail.id = `dialogDetail${id}`;
     dialog.setAttribute("aria-describedby", detail.id);
     form.append(detail);
@@ -86,7 +94,9 @@ export function showDialog(text, { buttons, defaultButton, cancelButton = null, 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const submitter = /** @type {HTMLButtonElement | null} */ (event.submitter);
-      dialog.close(submitter?.value ?? defaultButton);
+      const button = submitter?.value ?? defaultButton;
+      onChoose?.(button);
+      dialog.close(button);
     });
     dialog.addEventListener("close", () => {
       dialog.remove();

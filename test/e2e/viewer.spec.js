@@ -103,6 +103,44 @@ test("menu commands reach pdf.js", async ({ pdflion }) => {
   });
 });
 
+test("Help > Action Log shows the document's last actions, and copies them", async ({ pdflion }) => {
+  const { app, page } = await pdflion([await tracemonkey(await tempDir())]);
+  await rendered(page);
+  await clickMenu(app, page, "zoomIn");
+  await clickMenu(app, page, "rotateRight");
+  await expect.poll(() => page.evaluate(() => PDFViewerApplication.pdfViewer.pagesRotation)).toBe(90);
+
+  // Answers Copy, and records what the box said. The clipboard's text goes back afterwards.
+  const before = await app.evaluate(({ clipboard, dialog }) => {
+    dialog.showMessageBox = async (...args) => {
+      const options = args.at(-1);
+      /** @type {any} */ (globalThis).actionLog = { message: options.message, detail: options.detail };
+      return { response: options.buttons.indexOf("Copy"), checkboxChecked: false };
+    };
+    return clipboard.readText();
+  });
+  try {
+    await clickMenu(app, page, "actionLog");
+    const shown = await expect
+      .poll(() => app.evaluate(() => /** @type {any} */ (globalThis).actionLog ?? null))
+      .not.toBeNull()
+      .then(() => app.evaluate(() => /** @type {any} */ (globalThis).actionLog));
+    expect(shown.message).toBe("The last actions in the document “tracemonkey.pdf”");
+    const lines = shown.detail.split("\n");
+    expect(lines[0]).toMatch(/^PDFLion \S+ \(dev\), Electron \S+, Chromium \S+, Node\.js \S+$/);
+    expect(lines[2]).toMatch(/^Document: 14 pages, \d+ bytes, PDF 1\.4/);
+    expect(shown.detail).toMatch(/\d\d:\d\d:\d\d\.\d{3} {2}Opened: 14 pages\n/);
+    expect(shown.detail).toContain("Command: zoomIn\n");
+    expect(shown.detail).toContain("Command: rotateRight\n");
+    expect(shown.detail).toContain("View rotation: 90°");
+    // No file's name or path.
+    expect(shown.detail).not.toContain("tracemonkey");
+    await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(shown.detail);
+  } finally {
+    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
+  }
+});
+
 test("Presentation Mode fills the screen, also when chosen with the mouse", async ({ pdflion }) => {
   const { app, page } = await pdflion([await tracemonkey(await tempDir())]);
   const win = await app.browserWindow(page);

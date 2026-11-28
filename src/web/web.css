@@ -222,6 +222,17 @@ body {
   }
 }
 
+/* Action Log: the log as it is, line by line, which scrolls. */
+.dialog .detail.log {
+  max-height: 50vh;
+  overflow: auto;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* Material's menu, as a popover at a place in the page. */
 .menu {
   position: fixed;
@@ -381,7 +392,8 @@ body {
   user-select: none;
 }
 
-.dialog .field {
+.dialog .field,
+.dialog .detail.log {
   -webkit-user-select: text;
   user-select: text;
 }

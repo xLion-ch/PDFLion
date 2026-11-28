@@ -19,6 +19,7 @@ import path from "node:path";
 import { app, BrowserWindow, Menu, shell } from "electron";
 import { creditsText } from "../shared/credits.js";
 import { t } from "../shared/i18n.js";
+import { showActionLog } from "./actionlog.js";
 import { runCommand } from "./ipc.js";
 import { aboutIconPath, pdfjsVersionPath } from "./paths.js";
 import { clearRecentDocuments, menuDocuments, onRecentDocumentsChange } from "./recent.js";
@@ -291,6 +292,8 @@ function template() {
       label: t("menuHelp"),
       submenu: [
         { label: t("menuGitHub"), click: () => shell.openExternal(REPOSITORY_URL) },
+        // The document's last actions, to tell what led to a problem.
+        actionLogItem(),
         // On macOS, they and About are in the app menu.
         ...onWindowsAndLinux(...updateMenuItems()),
         ...onWindowsAndLinux({ type: "separator" }, { role: "about", label: t("menuAbout", { app: app.name }) }),
@@ -451,6 +454,25 @@ function undoItem(label, command, accelerator) {
       }
       if ((await runCommand(tab, command)) === true || tab.webContents.isDestroyed()) return;
       tab.webContents[command]();
+    },
+  };
+}
+
+/**
+ * Help > Action Log…, which shows the active document's action log
+ * (actionlog.js), from its bridge.js. Like commandItem()'s, it's enabled only
+ * for documents.
+ *
+ * @returns {Electron.MenuItemConstructorOptions}
+ */
+function actionLogItem() {
+  documentItems.add("actionLog");
+  return {
+    id: "actionLog",
+    label: t("menuActionLog"),
+    click: (_item, win) => {
+      const tab = win instanceof BrowserWindow ? activeDocument(win) : undefined;
+      if (tab) showActionLog(tab);
     },
   };
 }

@@ -1217,6 +1217,110 @@ describe("bridge.js commands", () => {
   });
 });
 
+describe("bridge.js action log", () => {
+  /**
+   * @param {string} report what the actionLog command answers
+   * @returns {string[]} its actions, without their times
+   */
+  const actionsOf = (report) =>
+    report
+      .split("\n")
+      .slice(report.split("\n").indexOf("") + 2)
+      .map((line) => line.replace(/^\d\d:\d\d:\d\d\.\d{3} {2}/, ""));
+
+  it("logs commands, edits, saves and errors, with what the document is like now", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    const storage = bridge.openDocument({ info: { PDFFormatVersion: "1.7" } });
+    for (let index = 0; index < 3; index++) bridge.run("zoomIn");
+    storage.onSetModified();
+    assert.equal(await bridge.run("save"), true);
+    bridge.page.console.warn("Warning: a damaged font");
+    bridge.page.console.error("Couldn't do it:", new TypeError("x is undefined"));
+    bridge.app.eventBus.dispatch("find", { type: "again", query: "secret" });
+    bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 15 });
+
+    const report = /** @type {string} */ (await bridge.run("actionLog"));
+    const lines = report.split("\n");
+    assert.equal(lines[0], "Document: 1 pages, 1 bytes, PDF 1.7");
+    assert.match(lines[1], /^State: page 1, zoom \d+% \(auto\), rotation 0°, .*tool Pencil, unedited$/);
+    assert.match(lines[2], /^Viewer: /);
+    assert.equal(lines[4], "Last 11 actions, oldest first:");
+    assert.match(lines[5], /^\d\d:\d\d:\d\d\.\d{3} {2}Opened: 1 pages$/);
+    assert.deepEqual(actionsOf(report), [
+      "Opened: 1 pages",
+      "Command: zoomIn ×3",
+      "Edited: yes",
+      "Command: save",
+      "Save: started",
+      "Save: saved, 1 bytes",
+      "Edited: no",
+      "Warning: Warning: a damaged font",
+      "Error: Couldn't do it: TypeError: x is undefined",
+      // Never the query, which is the user's.
+      "Find: again",
+      "Tool: Pencil",
+    ]);
+    // Still on the console.
+    assert.equal(named(bridge.calls, "console.error").length, 1);
+  });
+
+  it("keeps the last 50 actions, and merges runs of zooming and turning pages", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    const { eventBus } = bridge.app;
+    for (const scale of [1, 1.25, 1.5]) eventBus.dispatch("scalechanging", { scale, presetValue: scale });
+    eventBus.dispatch("scalechanging", { scale: 0.8, presetValue: "page-fit" });
+    for (const pageNumber of [2, 3, 4]) eventBus.dispatch("pagechanging", { pageNumber });
+    assert.deepEqual(actionsOf(await bridge.run("actionLog")).slice(1), [
+      "Zoom: 100% → page-fit",
+      "Page: 2 → 4",
+    ]);
+
+    for (let index = 0; index < 60; index++) bridge.run(index % 2 ? "zoomIn" : "zoomOut");
+    const actions = actionsOf(await bridge.run("actionLog"));
+    assert.equal(actions.length, 50);
+    assert.deepEqual(actions.slice(-2), ["Command: zoomOut", "Command: zoomIn"]);
+  });
+
+  it("logs the page dialogs and their answers", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ info: { IsSignaturesPresent: true } });
+    bridge.pdflion.dialogAnswer = false;
+    assert.equal(await bridge.run("rotateRight"), undefined);
+    await bridge.run("insertBlankPage");
+    const actions = actionsOf(await bridge.run("actionLog"));
+    assert.deepEqual(actions.slice(-3), [
+      "Command: insertBlankPage",
+      "Insert page: blank",
+      "Dialog: signed: no",
+    ]);
+  });
+
+  it("gives the web app's ⋮ menu Action Log…, which hands the host the log", async () => {
+    /** @type {string[]} */
+    const reports = [];
+    const bridge = loadBridge({ host: { showActionLog: (report) => reports.push(report) } });
+    await bridge.load();
+    bridge.openDocument();
+    const item = bridge.menuContainer.children.find((child) => child.id === "pdflionSecondaryActionLog");
+    assert.ok(item);
+    item.listeners.click();
+    await settle();
+    assert.equal(reports.length, 1);
+    assert.match(reports[0], /^Document: 1 pages\n/);
+    assert.deepEqual(named(bridge.calls, "secondaryToolbar.close").length, 1);
+  });
+
+  it("adds no Action Log… where the native menu has it", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    assert.ok(!bridge.menuContainer.children.some((child) => child.id === "pdflionSecondaryActionLog"));
+  });
+});
+
 describe("bridge.js save", () => {
   it("writes nothing when the document is unchanged", async () => {
     const bridge = loadBridge();

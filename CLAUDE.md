@@ -64,6 +64,7 @@ src/main/        main process: one module per concern
   permissions.js web permission handlers
   menu.js        native menu and the About panel
   settingsfile.js  File > Export Settings… and Import Settings…
+  actionlog.js   Help > Action Log…: the active document's log from bridge.js, with Copy
   paths.js       the only place that knows dev vs packaged locations
 src/shared/      free of Electron and Node, for main and the web app alike, unit tested
   ranges.js      Range headers for /doc/
@@ -301,6 +302,15 @@ The toolbar's width depends on the language, the page count, the favourites and 
 - A click on the native menu gives the page no user activation, so `runCommand()` grants it for `COMMANDS_NEEDING_ACTIVATION`, such as Presentation Mode's `requestFullscreen()`.
 - Labels mark access keys with `&`, as in `&File`, which macOS drops. A literal `&` is `&&`.
 - File > Export Settings… and Import Settings… (`settingsfile.js`) work without a window, like New. A settings file (`backup.js`) holds the eraser's settings, pen-only drawing, the favourites and automatic updates. Importing asks first, replaces the settings the file has, and adds its favourites that aren't there yet (`addFavourites()`).
+
+## The action log
+
+Each tab's `bridge.js` keeps the document's last 50 actions (`logAction()`, `ACTION_LOG_SIZE`), to tell what led to a problem: the commands it gets, saves and their outcomes, the edited state, page changes and the page dialogs with their answers, the tool, pdf.js's events (`followActions()`: loading, page edits, zoom, page, rotation, modes, the sidebar, Find, printing), the editors' commands, presses and cancelled presses on pages by pointer type, the page's visibility, and errors, warnings and uncaught errors (`followErrors()`, which wraps `console.error` and `console.warn` and still logs to the console). A repeat counts (`×3`), and runs of zooming, turning pages and tool settings merge from the first to the last (`MERGED_ACTIONS`).
+
+- The `actionLog` command answers the log as text, after the document's state now: its pages, size, PDF version, signed or locked, the page, zoom, rotation, modes, tool, edited, the viewer's size, pointer, pen-only drawing, toolbar step, language and pdf.js's version (`actionReport()`).
+- Entries are in English, for whoever debugs, and name no file, no text of the document and nothing typed, not Find's query either, so that a log can be shared as it is. Only the dialog's title names the document.
+- Desktop: Help > Action Log… (`actionLogItem()` in `menu.js`, enabled for documents) runs the command and `actionlog.js` shows it in a message box, after PDFLion's, Electron's, Chromium's, Node's and the system's versions, with Copy, which writes it to the clipboard. Main takes only a string of at most 64 KiB (`isActionReport()` in `wording.js`).
+- Web app: Action Log… at the end of the ⋮ menu, for a host with `showActionLog`, sends it to the shell, which shows it in a dialog with the app's version and the browser's, scrolling, in monospace (`log` in `dialogs.js`), and copies it with `navigator.clipboard.writeText()` during the tap (`onChoose`).
 
 ## Updates
 
