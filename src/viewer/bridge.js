@@ -168,6 +168,9 @@
    */
   const MODE_WAIT = 5000;
 
+  /** Where the origin's storage keeps what pdf.js last copied of the editors. */
+  const COPIED_EDITORS_KEY = "pdflion.copiedEditors";
+
   /**
    * The editors the select tool takes, by their `editorType`: Pencil's
    * drawings, highlights, text boxes and images. Not signatures, which are
@@ -753,6 +756,9 @@
    */
   let penOnly = false;
   let penOnlyChosen = false;
+
+  /** @type {string | null} what pdf.js last copied of the editors: see followEditorCopies() */
+  let copiedEditors = null;
 
   /** @type {HTMLButtonElement | null} pen-only drawing's item in the ⋮ menu */
   let penOnlyItem = null;
@@ -5228,6 +5234,8 @@
     container.addEventListener("contextmenu", (event) => openPageMenu(app, event));
     addLongPress(container, undefined, (down) => longPressOpensMenu(app, down));
     window.addEventListener("paste", (event) => pasteAtPlace(app, event), true);
+    // The host's menu pastes through paste events, which have pdf.js's type.
+    if (typeof window.pdflion.showPageMenu !== "function") followEditorCopies();
   }
 
   /**
@@ -5394,10 +5402,46 @@
   }
 
   /**
-   * Pastes an image from the clipboard at a place, for the page's own menu:
-   * it reads the clipboard during the tap on Paste, as Safari requires,
-   * which may ask first. The clipboard shows web pages images and text
-   * only, so drawings pdf.js copied paste with ⌘V instead.
+   * Keeps what pdf.js copies or cuts of the editors, for the page's own
+   * menu, whose Paste reads the clipboard through navigator.clipboard,
+   * which shows web pages images and text only, never pdf.js's own type.
+   * It's kept for the other tabs too, which share the origin's storage, and
+   * forgotten when a copy here holds no editors.
+   */
+  function followEditorCopies() {
+    /** @param {ClipboardEvent} event */
+    const keep = (event) => {
+      const json = event.clipboardData?.getData(EDITORS_TYPE) || null;
+      try {
+        if (json) localStorage.setItem(COPIED_EDITORS_KEY, json);
+        else localStorage.removeItem(COPIED_EDITORS_KEY);
+      } catch {
+        // No storage, as in a private window: this tab still has them.
+      }
+      copiedEditors = json;
+    };
+    // After pdf.js's listeners on document.
+    for (const type of ["copy", "cut"]) {
+      window.addEventListener(type, /** @type {EventListener} */ (keep));
+    }
+  }
+
+  /** @returns {string | null} what pdf.js last copied of the editors, here or in another tab */
+  function lastCopiedEditors() {
+    try {
+      return localStorage.getItem(COPIED_EDITORS_KEY) ?? copiedEditors;
+    } catch {
+      return copiedEditors;
+    }
+  }
+
+  /**
+   * Pastes from the clipboard at a place, for the page's own menu: it reads
+   * the clipboard during the tap on Paste, as Safari requires, which may ask
+   * first. An image there pastes as an image. With no image or text, which
+   * is all the clipboard shows of pdf.js's copies, or if Safari won't read
+   * it, the drawings, text boxes and images pdf.js copied last paste
+   * (followEditorCopies()).
    *
    * @param {any} app
    * @param {Place} place
@@ -5419,6 +5463,16 @@
           await insertImageAt(app, place, new File([blob], "image", { type }));
           return;
         }
+        // Text copied since, in PDFLion or elsewhere, which pastes nowhere here.
+        const text = items.some((item) => item.types.some((name) => name.startsWith("text/")));
+        const editors = text ? null : lastCopiedEditors();
+        if (editors) await pasteEditorsAt(app, place, editors);
+      }, async (error) => {
+        console.warn("Couldn't read the clipboard:", error);
+        // As when Safari shows nothing of the clipboard, holding pdf.js's
+        // copy alone. Paste was chosen, and the copy is PDFLion's own.
+        const editors = lastCopiedEditors();
+        if (editors) await pasteEditorsAt(app, place, editors);
       })
       .catch((error) => console.warn("Couldn't paste:", error));
   }

@@ -156,6 +156,53 @@ test("the page's own menu deletes what the select tool has selected, and Esc clo
   await expect.poll(async () => (await editors(frame)).length).toBe(0);
 });
 
+test("the page's own menu copies a drawing, and its Paste puts it there, though the clipboard shows none of it", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [{ middle }] = await editors(frame);
+  await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
+  const menu = frame.locator("#pdflionPageMenu");
+  await menu.getByRole("menuitem", { name: "Copy" }).click();
+  await expect(menu).toBeHidden();
+
+  // The web's clipboard shows pages nothing of pdf.js's own type.
+  /** @param {Record<string, string>} contents */
+  const clipboardWith = (contents) =>
+    frame.evaluate((contents) => {
+      const entries = Object.entries(contents).map(([type, text]) => [
+        type,
+        new Blob([text], { type }),
+      ]);
+      const items = entries.length ? [new ClipboardItem(Object.fromEntries(entries))] : [];
+      Clipboard.prototype.read = async () => items;
+    }, contents);
+  await clipboardWith({});
+  const at = [middle[0], middle[1] + 150];
+  await page.mouse.click(...(await inPage(frame, at)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(2);
+  const pasted = (await editors(frame))[1];
+  expect(pasted.type).toBe("ink");
+  expect(pasted.selected).toBe(true);
+  expect(Math.abs(pasted.middle[1] - at[1])).toBeLessThan(3);
+
+  // Text copied since pastes nothing, nor the drawing from before.
+  await clipboardWith({ "text/plain": "Copied elsewhere" });
+  await page.mouse.click(...(await inPage(frame, [middle[0], middle[1] + 250])), {
+    button: "right",
+  });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect(menu).toBeHidden();
+  await frame.waitForTimeout(500);
+  expect(await editors(frame)).toHaveLength(2);
+});
+
 /**
  * @param {Frame} frame
  * @param {number[]} point in the frame
