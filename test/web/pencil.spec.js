@@ -151,6 +151,43 @@ test("a pen draws with Pencil, turns pen-only drawing on the first time, and the
   expect((await storedBytes(page, id)).toString("latin1")).toMatch(/\/Subtype\s*\/Ink/);
 });
 
+test("the pages stay where they are as each stroke ends, on a page taller than the view", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  // After pdf.js's own view, which would zoom it again.
+  await frame.waitForFunction(() => PDFViewerApplication.isInitialViewSet);
+  await frame.evaluate(() => {
+    PDFViewerApplication.pdfViewer.currentScaleValue = "1.5";
+  });
+  await frame.locator("#editorInkButton").tap();
+  // The page's bottom just out of view, which WebKit scrolled into view once
+  // pdf.js had focused the new drawing and its layer then took the focus.
+  const scrollTop = await frame.evaluate(() => {
+    const container = /** @type {HTMLElement} */ (document.getElementById("viewerContainer"));
+    const page = /** @type {HTMLElement} */ (document.querySelector('.page[data-page-number="1"]'));
+    if (page.offsetHeight < container.clientHeight * 1.2) throw new Error("The page fits the view.");
+    container.scrollTop = page.offsetTop + page.offsetHeight - container.clientHeight * 0.75;
+    return container.scrollTop;
+  });
+  // Once pdf.js has drawn the page for the part now in view, during which
+  // its loading icon would take the pen's press.
+  await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await frame.waitForFunction(() => {
+    const { div } = PDFViewerApplication.pdfViewer.getPageView(0);
+    return !div.classList.contains("loading") && div.querySelector(".annotationEditorLayer.inkEditing");
+  });
+  const scrolled = () => frame.evaluate(() => document.getElementById("viewerContainer")?.scrollTop);
+  // On the left, clear of Pencil's option box.
+  for (const [index, y] of [0.4, 0.55, 0.7].entries()) {
+    await pencilStroke(frame, line([0.05, y], [0.3, y + 0.02]));
+    await expect.poll(async () => (await drawings(frame)).length).toBe(index + 1);
+    // WebKit's scroll comes at its next layout.
+    await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))));
+    expect(await scrolled()).toBe(scrollTop);
+  }
+});
+
 test("a pen stroke held still at its end becomes a straight line, whose end the pen drags", async ({
   page,
 }) => {

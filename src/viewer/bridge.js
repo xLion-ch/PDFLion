@@ -1103,6 +1103,7 @@
   };
 
   keepCombinedSignals();
+  focusEditorsInPlace();
 
   // The page gets key events before the native menu, on macOS and Windows
   // alike, and the menu only gets the ones the page leaves unhandled.
@@ -1146,6 +1147,31 @@
         signal.addEventListener("abort", () => kept.delete(signal), { once: true });
       }
       return signal;
+    };
+  }
+
+  /**
+   * Keeps focusing an editor of the pages, or its layer, from scrolling the
+   * pages. pdf.js focuses each new drawing, highlight and image without
+   * preventScroll (onceAdded() in src/display/editor/draw.js, highlight.js
+   * and stamp.js). WebKit scrolls for it only at its next layout, to
+   * whatever has the focus then: after followPencilStrokes() unselects the
+   * new stroke, that's the page's whole editing layer, which pdf.js focuses
+   * with preventScroll, and the pages jumped to show as much of it as fits
+   * after each stroke that ended with the page's top or bottom out of view.
+   * pdf.js brings an editor into view with scrollIntoView() where it means
+   * to. A text box, which is typed in, still scrolls into view.
+   */
+  function focusEditorsInPlace() {
+    const prototype = globalThis.HTMLElement?.prototype;
+    const { focus } = prototype ?? {};
+    if (typeof focus !== "function") return;
+    prototype.focus = function (/** @type {FocusOptions | undefined} */ options) {
+      const inPlace =
+        !options?.preventScroll &&
+        this.closest?.(".annotationEditorLayer") &&
+        !this.closest(".freeTextEditor");
+      return focus.call(this, inPlace ? { ...options, preventScroll: true } : options);
     };
   }
 
