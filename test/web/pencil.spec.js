@@ -511,6 +511,105 @@ test("a pen's press ends a stroke whose lift never came", async ({ page }) => {
     .toBe(3);
 });
 
+test("the pen draws after fingers pinched, whose pointers Safari may cancel", async ({ page }) => {
+  const frame = await openPaper(page);
+  await frame.locator("#editorInkButton").tap();
+  /**
+   * A stroke as Safari sends a Pencil's: Pointer Events, and Touch Events
+   * marked `stylus`.
+   * @param {number} y
+   * @param {number} id
+   */
+  const penStroke = (y, id) => {
+    const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: id, identifier: id };
+    const stylus = { ...pen, touchType: /** @type {const} */ ("stylus") };
+    const points = line([0.2, y], [0.6, y]);
+    const last = /** @type {[number, number]} */ (points.at(-1));
+    return dispatch(frame, FIRST_PAGE, [
+      { ...pen, type: "pointerdown", at: points[0] },
+      { ...stylus, type: "touchstart", at: points[0] },
+      ...points.slice(1).flatMap((at) => [
+        { ...pen, type: "pointermove", at },
+        { ...stylus, type: "touchmove", at },
+      ]),
+      { ...pen, type: "pointerup", at: last },
+      { ...stylus, type: "touchend", at: last },
+    ]);
+  };
+  /**
+   * Two fingers moving apart or together, which pdf.js's TouchManager zooms
+   * by, then lifting, or cancelled.
+   * @param {boolean} apart
+   * @param {"pointerup" | "pointercancel"} lift
+   */
+  const pinch = (apart, lift) => {
+    const fingers = [11, 12].map((id) => ({
+      pointerType: /** @type {const} */ ("touch"),
+      pointerId: id,
+      identifier: id,
+    }));
+    /**
+     * @param {number} step 0 to 4
+     * @returns {[number, number][]} where each finger is
+     */
+    const places = (step) => {
+      const half = apart ? 0.1 + step * 0.03 : 0.22 - step * 0.03;
+      return [
+        [0.5 - half, 0.5],
+        [0.5 + half, 0.5],
+      ];
+    };
+    /** @type {import("./input.js").Step[]} */
+    const steps = fingers.flatMap((finger, i) => [
+      { ...finger, type: "pointerdown", at: places(0)[i] },
+      { ...finger, type: "touchstart", at: places(0)[i] },
+    ]);
+    for (let step = 1; step <= 4; step++) {
+      for (const [i, finger] of fingers.entries()) {
+        const at = places(step)[i];
+        steps.push({ ...finger, type: "pointermove", at }, { ...finger, type: "touchmove", at });
+      }
+    }
+    for (const [i, finger] of fingers.entries()) {
+      const at = places(4)[i];
+      steps.push({ ...finger, type: lift, at }, { ...finger, type: "touchend", at });
+    }
+    return dispatch(frame, FIRST_PAGE, steps);
+  };
+  const scale = () => frame.evaluate(() => PDFViewerApplication.pdfViewer.currentScale);
+
+  // A pen turns pen-only drawing on, so that fingers pinch with Pencil on.
+  await penStroke(0.2, 2);
+  await expect.poll(() => types(frame)).toEqual(["ink"]);
+  // WebKit kept the listeners pdf.js stops presses with during a pinch, when
+  // it had collected their AbortSignal.any() signal, so it took a few pinches.
+  for (let round = 0; round < 4; round++) {
+    const before = await scale();
+    await pinch(round % 2 === 0, round < 2 ? "pointerup" : "pointercancel");
+    await expect.poll(scale).not.toBe(before);
+    await penStroke(0.3 + round * 0.1, 3 + round);
+    await expect.poll(async () => (await types(frame)).length).toBe(round + 2);
+  }
+
+  // What WebKit did: a listener added with such a signal outlived its abort.
+  const heard = await frame.evaluate(async () => {
+    let calls = 0;
+    for (let round = 0; round < 40; round++) {
+      const source = new AbortController();
+      (() => {
+        const signal = AbortSignal.any([new AbortController().signal, source.signal]);
+        window.addEventListener("pdflion-test", () => calls++, { signal });
+      })();
+      for (let i = 0; i < 200; i++) new Array(100_000).fill(i);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      source.abort();
+      window.dispatchEvent(new Event("pdflion-test"));
+    }
+    return calls;
+  });
+  expect(heard).toBe(0);
+});
+
 test("the eraser saves as a favourite, which erases with its mode and size", async ({ page }) => {
   const frame = await openPaper(page);
   await frame.locator("#editorInkButton").tap();

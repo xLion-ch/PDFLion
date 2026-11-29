@@ -89,7 +89,17 @@ export function dispatch(frame, selector, steps) {
       if ("createTouch" in document) {
         return /** @type {any} */ (document).createTouch(window, target, identifier, x, y, x, y);
       }
-      return new Touch({ identifier, target, clientX: x, clientY: y, pageX: x, pageY: y });
+      // pdf.js's TouchManager measures a pinch by screenX and screenY.
+      return new Touch({
+        identifier,
+        target,
+        clientX: x,
+        clientY: y,
+        pageX: x,
+        pageY: y,
+        screenX: x,
+        screenY: y,
+      });
     };
     /** @param {Touch[]} touches */
     const touchList = (touches) =>

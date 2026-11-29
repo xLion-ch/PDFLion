@@ -27,12 +27,17 @@ on:
 permissions:
   contents: read
 
-# A new run of a pull request, or of dev, cancels its previous one. Runs on
-# main share one group and never cancel a running one, so a release is never
-# cut short. GitHub drops all but the newest of those waiting, whose release
-# has a higher version and the skipped commits in it.
+# A new run of a branch cancels its previous one, and a push to dev and the
+# pull request it updates share a group by the branch's name, so that the
+# same commit isn't tested twice at once, which would queue half the macOS
+# jobs behind the other run's. Either run's checks count for the pull
+# request, since GitHub takes checks by the commit. A fork's pull request has
+# a group of its own. Runs on main share one group and never cancel a
+# running one, so a release is never cut short. GitHub drops all but the
+# newest of those waiting, whose release has a higher version and the
+# skipped commits in it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.head_ref || github.ref_name) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -84,8 +89,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Mac's end-to-end tests take twice as long as on the others, so they
+  # run in two shards at once, the first of which builds the installers. The
+  # mac job below is the check for both.
   build:
-    name: ${{ matrix.platform }}
+    name: ${{ matrix.name }}
     needs: pdfjs
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -101,13 +109,21 @@ jobs:
       matrix:
         include:
           # Both Mac architectures, as on a Mac.
-          - platform: mac
+          - name: mac (1/2)
+            platform: mac
             runner: macos-26 # Apple silicon
             builder: --mac
-          - platform: windows
+            shard: --shard=1/2
+          - name: mac (2/2)
+            platform: mac
+            runner: macos-26
+            shard: --shard=2/2
+          - name: windows
+            platform: windows
             runner: windows-2025
             builder: --win
-          - platform: linux
+          - name: linux
+            platform: linux
             runner: ubuntu-24.04
             builder: --linux
     steps:
@@ -157,7 +173,7 @@ jobs:
 
       - name: End-to-end tests
         if: runner.os != 'Linux'
-        run: npm run test:e2e
+        run: npm run test:e2e -- ${{ matrix.shard }}
 
       # xvfb-run's own screen is 640 × 480, smaller than the tests' windows.
       - name: End-to-end tests, on a virtual display
@@ -173,7 +189,7 @@ jobs:
       # The update files too, since electron-builder.yml has a publish
       # section, but nothing is published.
       - name: Build the installers
-        if: env.INSTALLERS == 'true'
+        if: env.INSTALLERS == 'true' && matrix.builder
         shell: bash
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -183,7 +199,7 @@ jobs:
       # (artifactName in electron-builder.yml), and the update files, for the
       # release job.
       - name: Upload the installers
-        if: env.INSTALLERS == 'true'
+        if: env.INSTALLERS == 'true' && matrix.builder
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: PDFLion-${{ steps.version.outputs.version }}-${{ matrix.platform }}
@@ -197,12 +213,34 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-${{ matrix.platform }}
+          name: playwright-${{ matrix.platform }}-${{ strategy.job-index }}
           path: |
             playwright-report/
             test-results/
           if-no-files-found: ignore
           retention-days: 14
+
+  # The check the ruleset on main requires for the Mac, as before its tests
+  # were split: it passes only once both shards have. GitHub gives a matrix
+  # one result for all its jobs, so it fails when windows or linux does too.
+  # It runs whatever they did, since a skipped required check would count as
+  # passed, except in a push's run that was cancelled: the pull request's run
+  # of the same commit cancels it, and checks it instead.
+  mac:
+    name: mac
+    needs: build
+    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the desktop jobs
+        env:
+          BUILD: ${{ needs.build.result }}
+        run: |
+          if [ "$BUILD" != success ]; then
+            echo "::error::The desktop jobs were $BUILD: see mac (1/2), mac (2/2), windows and linux."
+            exit 1
+          fi
 
   # The web app (scripts/build-web.js), built once, for the tests, for the
   # pages job to deploy after a push to main, once the release is out, and to
@@ -281,23 +319,29 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The web app's tests, in Playwright's WebKit, as an iPad, and its
-  # Chromium, as an Android tablet, on macOS, whose WebKit is closest to
-  # Safari's. A runner has 3 CPUs, for two workers, which take about 25
-  # minutes for the whole suite, so it's split into shards that run at once.
-  # With the mac job, that's 5 macOS jobs, as many as GitHub Free runs at a
-  # time.
+  # The web app's tests: in Playwright's WebKit, as an iPad, on macOS, whose
+  # WebKit is closest to Safari's, and in its Chromium, as an Android tablet,
+  # on Linux, whose runners don't count against the 5 macOS jobs GitHub Free
+  # runs at a time. A runner has 3 or 4 CPUs, for two workers, so each
+  # browser's tests are split into shards that run at once, by test
+  # (fullyParallel), each about 5 minutes. With the Mac's two, that's 5 macOS
+  # jobs.
   web-tests:
-    name: web tests (${{ matrix.shard }}/4)
+    name: web tests (${{ matrix.browser }} ${{ matrix.shard }})
     needs: [pdfjs, web-build]
-    runs-on: macos-26
-    # About 7 minutes, but WebKit's retries on CI can add some.
+    runs-on: ${{ matrix.runner }}
+    # About 5 minutes, but WebKit's retries on CI can add some.
     timeout-minutes: 30
     strategy:
       # A failing shard doesn't stop the others, so a run shows every failure.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - { browser: webkit, project: ipad-webkit, runner: macos-26, shard: 1/3 }
+          - { browser: webkit, project: ipad-webkit, runner: macos-26, shard: 2/3 }
+          - { browser: webkit, project: ipad-webkit, runner: macos-26, shard: 3/3 }
+          - { browser: chromium, project: tablet-chromium, runner: ubuntu-24.04, shard: 1/2 }
+          - { browser: chromium, project: tablet-chromium, runner: ubuntu-24.04, shard: 2/2 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -327,18 +371,19 @@ jobs:
           name: web-build
           path: dist/web
 
-      - name: Download Playwright's WebKit and Chromium
-        run: npx playwright install webkit chromium
+      # With the libraries it needs on Linux. A Mac has them.
+      - name: Download Playwright's ${{ matrix.browser }}
+        run: npx playwright install --with-deps ${{ matrix.browser }}
 
       # Against that build, which npm run test:web would build again.
       - name: Web tests
-        run: npx playwright test --config test/web/playwright.config.js --shard=${{ matrix.shard }}/4
+        run: npx playwright test --config test/web/playwright.config.js --project=${{ matrix.project }} --shard=${{ matrix.shard }}
 
       - name: Upload Playwright's report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-web-${{ matrix.shard }}
+          name: playwright-web-${{ matrix.browser }}-${{ strategy.job-index }}
           path: |
             playwright-report/web/
             test-results/web/
@@ -348,11 +393,11 @@ jobs:
   # The check the ruleset on main requires, and the release waits for: it
   # passes only once the web app was built and every shard of its tests
   # passed. It runs whatever they did, since a skipped required check would
-  # count as passed.
+  # count as passed, except in a push's run that was cancelled, like mac.
   web:
     name: web
     needs: [web-build, web-tests]
-    if: always()
+    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

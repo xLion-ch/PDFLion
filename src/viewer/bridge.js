@@ -1042,6 +1042,8 @@
     actionLog: (app) => actionReport(app),
   };
 
+  keepCombinedSignals();
+
   // The page gets key events before the native menu, on macOS and Windows
   // alike, and the menu only gets the ones the page leaves unhandled.
   // Capturing on window runs before pdf.js's listeners, so these keys skip
@@ -1061,6 +1063,31 @@
   document.addEventListener("webviewerloaded", onViewerLoaded, { once: true });
   const embedder = embeddingDocument();
   embedder?.addEventListener("webviewerloaded", onViewerLoaded);
+
+  /**
+   * Keeps every signal AbortSignal.any() makes until it aborts. WebKit
+   * collects such a signal while listeners added with it still listen, after
+   * which aborting its sources no longer removes them. pdf.js adds many
+   * listeners that way, such as TouchManager's, which stop every press on
+   * the pages during a pinch (src/display/touch_manager.js): left after
+   * one, they kept the Apple Pencil from drawing until the viewer reloaded.
+   * The spec keeps such a signal while it can still abort and has listeners,
+   * so this only keeps it as browsers should.
+   */
+  function keepCombinedSignals() {
+    const any = globalThis.AbortSignal?.any;
+    if (typeof any !== "function") return;
+    /** @type {Set<AbortSignal>} */
+    const kept = new Set();
+    AbortSignal.any = function (/** @type {Iterable<AbortSignal>} */ signals) {
+      const signal = any.call(this, signals);
+      if (!signal.aborted) {
+        kept.add(signal);
+        signal.addEventListener("abort", () => kept.delete(signal), { once: true });
+      }
+      return signal;
+    };
+  }
 
   /**
    * @returns {Document | null} the document of the page the viewer is in,

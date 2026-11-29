@@ -28,6 +28,9 @@ export default defineConfig({
   // profile and files of its own, and those that swap or stop the app's
   // files serve them on a port of their own, so two at once share nothing.
   workers: isCI ? 2 : undefined,
+  // Tests rather than files go to the workers and to CI's shards, so that
+  // the shards take about as long as each other, whatever a file holds.
+  fullyParallel: true,
   // WebKit on GitHub's macOS runners has left the service worker's first
   // registration unsettled, which never happens here, so CI tries a failed
   // test once more, and reports it as flaky if it then passes.
