@@ -151,6 +151,87 @@ test("a pen draws with Pencil, turns pen-only drawing on the first time, and the
   expect((await storedBytes(page, id)).toString("latin1")).toMatch(/\/Subtype\s*\/Ink/);
 });
 
+test("the pages stay where they are as each stroke ends, on a page taller than the view", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  // After pdf.js's own view, which would zoom it again.
+  await frame.waitForFunction(() => PDFViewerApplication.isInitialViewSet);
+  await frame.evaluate(() => {
+    PDFViewerApplication.pdfViewer.currentScaleValue = "1.5";
+  });
+  await frame.locator("#editorInkButton").tap();
+  // The page's bottom just out of view, which WebKit scrolled into view once
+  // pdf.js had focused the new drawing and its layer then took the focus.
+  const scrollTop = await frame.evaluate(() => {
+    const container = /** @type {HTMLElement} */ (document.getElementById("viewerContainer"));
+    const page = /** @type {HTMLElement} */ (document.querySelector('.page[data-page-number="1"]'));
+    if (page.offsetHeight < container.clientHeight * 1.2) throw new Error("The page fits the view.");
+    container.scrollTop = page.offsetTop + page.offsetHeight - container.clientHeight * 0.75;
+    return container.scrollTop;
+  });
+  // Once pdf.js has drawn the page for the part now in view, during which
+  // its loading icon would take the pen's press.
+  await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await frame.waitForFunction(() => {
+    const { div } = PDFViewerApplication.pdfViewer.getPageView(0);
+    return !div.classList.contains("loading") && div.querySelector(".annotationEditorLayer.inkEditing");
+  });
+  const scrolled = () => frame.evaluate(() => document.getElementById("viewerContainer")?.scrollTop);
+  // On the left, clear of Pencil's option box.
+  for (const [index, y] of [0.4, 0.55, 0.7].entries()) {
+    await pencilStroke(frame, line([0.05, y], [0.3, y + 0.02]));
+    await expect.poll(async () => (await drawings(frame)).length).toBe(index + 1);
+    // WebKit's scroll comes at its next layout.
+    await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 100))));
+    expect(await scrolled()).toBe(scrollTop);
+  }
+});
+
+test("a pen stroke held still at its end becomes a straight line, whose end the pen drags", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  await frame.locator("#editorInkButton").tap();
+  /**
+   * @returns {Promise<number[][]>} the first page's drawings: a line's ends,
+   *   in percent of the page's width and height, and nothing for any other
+   */
+  const lines = () =>
+    frame.evaluate(() => {
+      const { viewport } = PDFViewerApplication.pdfViewer.getPageView(0);
+      const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
+      return [...ui.getEditors(0)].map((/** @type {any} */ editor) => {
+        const [stroke] = editor.serialize(true).paths.points;
+        if (stroke.length !== 4) return [];
+        return [0, 2].flatMap((i) => {
+          const [x, y] = viewport.convertToViewportPoint(stroke[i], stroke[i + 1]);
+          return [Math.round((100 * x) / viewport.width), Math.round((100 * y) / viewport.height)];
+        });
+      });
+    });
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 2 };
+  // A wobbly line, then the pen held still for over a second before the lift.
+  const wobbly = line([0.2, 0.3], [0.6, 0.3]).map(
+    ([x, y], i) => /** @type {[number, number]} */ ([x, y + (i % 2) * 0.004]),
+  );
+  const steps = strokeSteps(wobbly, pen);
+  steps.splice(-1, 0, { ...pen, type: "pointermove", at: [0.6, 0.3], wait: 1300 });
+  await dispatch(frame, FIRST_PAGE, steps);
+  await expect.poll(async () => (await lines()).length).toBe(1);
+  const [ends] = await lines();
+  expect(ends).toHaveLength(4);
+  // Level, from where the stroke started to where it was held.
+  expect(ends[1]).toBe(ends[3]);
+  await expect(frame.locator("#pdflionLineEnds")).toBeVisible();
+
+  // The pen drags its right end down.
+  await pencilStroke(frame, line([0.6, 0.3], [0.6, 0.5]));
+  await expect.poll(async () => (await lines())[0]?.[3]).toBeGreaterThan(ends[3]);
+  expect((await lines())[0][1]).toBe(ends[1]);
+  expect(await lines()).toHaveLength(1);
+});
+
 test("a favourite picked with a tap draws in its colour and thickness with the pen", async ({
   page,
 }) => {

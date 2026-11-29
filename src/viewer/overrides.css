@@ -483,7 +483,7 @@
  * While the eraser, the select tool or the screenshot tool is on, pdf.js is
  * in Pencil's ink mode, and shows Pencil on with its option box open: shown
  * off instead. A touch on the pages erases, selects or takes a screenshot
- * rather than scrolls, and for the eraser only while fingers erase too.
+ * rather than scrolls, only while fingers use the tools too.
  */
 #outerContainer:is(.pdflionErasing, .pdflionSelecting, .pdflionCapturing) {
   #editorInkButton.toggled {
@@ -502,7 +502,7 @@
     display: none !important;
   }
 
-  &:is(.pdflionSelecting, .pdflionCapturing, :not(.pdflionPenOnly)) #viewerContainer .page {
+  &:not(.pdflionPenOnly) #viewerContainer .page {
     touch-action: none;
   }
 }
@@ -540,6 +540,48 @@
 
   :is(.freeTextEditor, .stampEditor).selectedEditor :is(.resizers, .resizer, .editToolbar, .editToolbar *) {
     pointer-events: auto !important;
+  }
+}
+
+/*
+ * A stroke of Pencil's held still at its end shows as the straight line it
+ * becomes, in place of pdf.js's own drawing of it, and a line's ends show as
+ * handles, which a press near them drags (bridge.js finds them by distance).
+ */
+#viewerContainer .canvasWrapper svg.draw.pdflionStraightened {
+  visibility: hidden;
+}
+
+#pdflionLinePreview,
+#pdflionLineEnds {
+  position: absolute;
+  inset: 0;
+  z-index: 100000;
+  pointer-events: none;
+}
+
+#pdflionLinePreview svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pdflionLineEnd {
+  position: absolute;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  /* On the page, which is white in either appearance, over ink of any colour. */
+  border: 2px solid #1b1b1b;
+  border-radius: 50%;
+  background-color: #ffffff;
+  box-shadow: 0 0 0 1px #ffffff;
+  transform: translate(-50%, -50%);
+
+  @media (pointer: coarse) {
+    width: 20px;
+    height: 20px;
   }
 }
 
@@ -593,7 +635,7 @@
 
 /*
  * While only a pen draws (bridge.js's followPen()), fingers scroll the pages
- * under Highlight and the eraser too, and over text boxes, which pdf.js
+ * under Highlight, the eraser, and the select and screenshot tools too, and over text boxes, which pdf.js
  * gives `touch-action: none` for drawing with a finger. bridge.js cancels a
  * pen's touchmoves instead, as pdf.js does for Pencil.
  */
@@ -834,6 +876,21 @@
 .annotationEditorLayer.getElements:is(.highlightEditing, .inkEditing)
   > :is(.freeTextEditor, .stampEditor, .signatureEditor) {
   pointer-events: none !important;
+}
+
+/*
+ * Drawings and highlights show over images and signatures, as bridge.js
+ * saves and prints them. pdf.js draws their SVGs in the page's canvasWrapper,
+ * below the editing layer that holds images, so the layer stacks at 0, and
+ * they above it, letting presses through to the layers they now cover.
+ */
+#viewerContainer .page .annotationEditorLayer {
+  z-index: 0;
+}
+
+#viewerContainer .canvasWrapper svg:is(.draw, .highlight) {
+  z-index: 1;
+  pointer-events: none;
 }
 
 /* A highlight's outlines, which pdf.js draws on the page rather than in its editor. */
@@ -1798,6 +1855,11 @@ dialog .buttonRow {
 
   #pdflionMarquee {
     border-color: Highlight;
+  }
+
+  .pdflionLineEnd {
+    border-color: Highlight;
+    background-color: Canvas;
   }
 
   #pdflionScrollbar .pdflionScrollThumb::before {

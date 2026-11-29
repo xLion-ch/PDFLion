@@ -27,24 +27,53 @@ on:
 permissions:
   contents: read
 
-# A new run of a branch cancels its previous one, and a push to dev and the
-# pull request it updates share a group by the branch's name, so that the
-# same commit isn't tested twice at once, which would queue half the macOS
-# jobs behind the other run's. Either run's checks count for the pull
-# request, since GitHub takes checks by the commit. A fork's pull request has
-# a group of its own. Runs on main share one group and never cancel a
+# A new run of a branch cancels its previous one, a push's and a pull
+# request's each in a group of their own, so that neither cancels the other,
+# which GitHub shows as a failed commit. A push to dev that updates an open
+# pull request runs nothing (the pull-request job), so that the same commit
+# isn't tested twice at once, which would queue half the macOS jobs behind
+# the other run's: the pull request's run tests it, and its checks count for
+# the commit. A fork's pull request has a group of its own. Runs on main share one group and never cancel a
 # running one, so a release is never cut short. GitHub drops all but the
 # newest of those waiting, whose release has a higher version and the
 # skipped commits in it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('pr-{0}', github.event.pull_request.number) || format('branch-{0}', github.head_ref || github.ref_name) }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.head_ref || github.ref_name) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Whether a push to dev updates an open pull request into main, whose run
+  # tests the same commit. Then every other job is skipped. It runs in every
+  # run, since a job that needs a skipped one, even through others, is
+  # skipped too.
+  pull-request:
+    name: pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      open: ${{ steps.find.outputs.open }}
+    steps:
+      - name: Look for dev's pull request
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEV_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+        run: |
+          if [ "$DEV_PUSH" != true ]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          count=$(gh pr list --repo "$GITHUB_REPOSITORY" --head dev --base main --state open --json number --jq length)
+          echo "open=$([ "$count" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
   # The pdf.js build doesn't depend on the platform, so it's built once, and
   # only again when the submodule moves.
   pdfjs:
     name: pdf.js
+    needs: pull-request
+    if: needs.pull-request.outputs.open != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -224,12 +253,12 @@ jobs:
   # were split: it passes only once both shards have. GitHub gives a matrix
   # one result for all its jobs, so it fails when windows or linux does too.
   # It runs whatever they did, since a skipped required check would count as
-  # passed, except in a push's run that was cancelled: the pull request's run
-  # of the same commit cancels it, and checks it instead.
+  # passed, except in a push's run that left the commit to its pull request's,
+  # or was cancelled by a newer push.
   mac:
     name: mac
-    needs: build
-    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
+    needs: [pull-request, build]
+    if: ${{ (github.event_name == 'pull_request' || !cancelled()) && needs.pull-request.outputs.open != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -393,11 +422,12 @@ jobs:
   # The check the ruleset on main requires, and the release waits for: it
   # passes only once the web app was built and every shard of its tests
   # passed. It runs whatever they did, since a skipped required check would
-  # count as passed, except in a push's run that was cancelled, like mac.
+  # count as passed, except in a push's run that left the commit to its pull
+  # request's, like mac.
   web:
     name: web
-    needs: [web-build, web-tests]
-    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
+    needs: [pull-request, web-build, web-tests]
+    if: ${{ (github.event_name == 'pull_request' || !cancelled()) && needs.pull-request.outputs.open != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -114,9 +114,9 @@
   const EDITOR_HIGHLIGHT = 9;
 
   /**
-   * The tools in which only a pen draws while pen-only drawing is on, and
-   * fingers scroll and zoom: Pencil, whose ink mode the eraser is in too,
-   * and Highlight.
+   * The tools a pen draws with, in which its own touches pan nothing and
+   * resting palms are kept off while it's down: Pencil, whose ink mode the
+   * eraser and the select and screenshot tools are in too, and Highlight.
    */
   const PEN_TOOLS = new Set([EDITOR_INK, EDITOR_HIGHLIGHT]);
 
@@ -177,6 +177,18 @@
 
   /** How near a press must come to a drawing's ink to take it, in CSS pixels. */
   const PICK_RADIUS = 6;
+
+  /**
+   * A stroke of Pencil's becomes a straight line once the pointer is held
+   * this long, in ms, moving at most LINE_HOLD_SLOP CSS pixels, if it's
+   * straight enough (isStraight() in geometry.js, with LINE_LIMITS).
+   */
+  const LINE_HOLD_TIME = 1000;
+  const LINE_HOLD_SLOP = 6;
+  const LINE_LIMITS = { shortest: 24, slop: 8, share: 0.1, step: 3 };
+
+  /** How near a press must come to a line's end to move it, in CSS pixels. */
+  const LINE_END_RADIUS = 16;
 
   /**
    * A screenshot's pixels for each CSS pixel, at least, as on a Retina
@@ -568,6 +580,54 @@
   let areaDrag = null;
 
   /**
+   * @typedef {object} HeldStroke a stroke of Pencil's being drawn, followed
+   *   to tell whether it's held still at its end, and straight
+   * @property {number} pointerId
+   * @property {HTMLElement} page
+   * @property {number[]} points where the pointer went, in the window
+   * @property {number[]} anchor where it's held, in the window
+   * @property {ReturnType<typeof setTimeout> | null} timer
+   * @property {boolean} straight whether it has become a line
+   * @property {boolean} lifted whether its pointer has lifted, after which
+   *   Pencil's drawing of it ends a task later
+   * @property {Set<Element>} drawn the page's drawings before it started
+   */
+
+  /** @type {HeldStroke | null} */
+  let heldStroke = null;
+
+  /**
+   * @type {any} the line Pencil made last, whose ends show while Pencil
+   *   stays on, until a press elsewhere
+   */
+  let pencilLine = null;
+
+  /**
+   * @typedef {object} LineDrag a drag of a line's end, or of the line
+   * @property {any} original the line's editor as it was
+   * @property {any} shown the editor that shows it now
+   * @property {number[]} points its ends at the start, in PDF coordinates
+   * @property {number[]} next its ends now
+   * @property {0 | 1 | null} end the end being dragged, or null for both
+   * @property {any} view the page's view
+   * @property {number[]} from where the drag started, in PDF coordinates
+   * @property {boolean} redrawing
+   * @property {AbortController} listening
+   */
+
+  /** @type {LineDrag | null} */
+  let lineDrag = null;
+
+  /** Runs the lines' changes one after another, since pdf.js builds editors asynchronously. */
+  let linesDone = Promise.resolve();
+
+  /**
+   * @type {{ root: HTMLElement, preview: HTMLElement, ends: HTMLElement[] } | null}
+   *   what shows a line's ends, and the line a held stroke becomes
+   */
+  let lineOverlay = null;
+
+  /**
    * @typedef {object} Place a place on a page, as placeOf() reads it, and
    *   where it is in the window
    * @property {number} pageIndex
@@ -682,7 +742,7 @@
   let undoButtons = [];
 
   /**
-   * Whether only a pen draws in PEN_TOOLS, while fingers scroll and zoom, and
+   * Whether only a pen uses the tools, while fingers scroll and zoom, and
    * whether that was ever chosen, as main keeps them: see followPen().
    */
   let penOnly = false;
@@ -1043,6 +1103,7 @@
   };
 
   keepCombinedSignals();
+  focusEditorsInPlace();
 
   // The page gets key events before the native menu, on macOS and Windows
   // alike, and the menu only gets the ones the page leaves unhandled.
@@ -1086,6 +1147,31 @@
         signal.addEventListener("abort", () => kept.delete(signal), { once: true });
       }
       return signal;
+    };
+  }
+
+  /**
+   * Keeps focusing an editor of the pages, or its layer, from scrolling the
+   * pages. pdf.js focuses each new drawing, highlight and image without
+   * preventScroll (onceAdded() in src/display/editor/draw.js, highlight.js
+   * and stamp.js). WebKit scrolls for it only at its next layout, to
+   * whatever has the focus then: after followPencilStrokes() unselects the
+   * new stroke, that's the page's whole editing layer, which pdf.js focuses
+   * with preventScroll, and the pages jumped to show as much of it as fits
+   * after each stroke that ended with the page's top or bottom out of view.
+   * pdf.js brings an editor into view with scrollIntoView() where it means
+   * to. A text box, which is typed in, still scrolls into view.
+   */
+  function focusEditorsInPlace() {
+    const prototype = globalThis.HTMLElement?.prototype;
+    const { focus } = prototype ?? {};
+    if (typeof focus !== "function") return;
+    prototype.focus = function (/** @type {FocusOptions | undefined} */ options) {
+      const inPlace =
+        !options?.preventScroll &&
+        this.closest?.(".annotationEditorLayer") &&
+        !this.closest(".freeTextEditor");
+      return focus.call(this, inPlace ? { ...options, preventScroll: true } : options);
     };
   }
 
@@ -1185,8 +1271,10 @@
       followZoomMenu(app);
       followEditorChanges(app);
       followPencilStrokes(app);
+      followLines(app);
       app.eventBus.on("documentloaded", () => {
         trackEdits(app);
+        putImagesUnderMarks(app);
         checkLocked(app);
         // A reopened document shows changes to the file, not the file.
         if (!reopening) {
@@ -1538,10 +1626,60 @@
           const stroke = name === "addCommands" && args[0]?.type === DRAW_STEP;
           logAction("Annotations", stroke ? "stroke" : name === "addCommands" ? "change" : name);
           editorChanged(app, stroke);
+          scheduleLineEnds();
           return result;
         };
       }
     });
+  }
+
+  /**
+   * Images and signatures made in the viewer go under its drawings and
+   * highlights, in the file as on the screen (overrides.css). pdf.js writes,
+   * prints and renders new annotations in the order they joined its storage,
+   * so an image added after a stroke would cover it. So the storage's
+   * `serializable`, which saveDocument(), printing and render() read, puts
+   * the new images first among the new annotations, each kind in its order.
+   *
+   * @param {any} app
+   */
+  function putImagesUnderMarks(app) {
+    const storage = app.pdfDocument?.annotationStorage;
+    let proto = storage && Object.getPrototypeOf(storage);
+    let descriptor;
+    while (proto && !(descriptor = Object.getOwnPropertyDescriptor(proto, "serializable"))) {
+      proto = Object.getPrototypeOf(proto);
+    }
+    const get = descriptor?.get;
+    if (!get || Object.hasOwn(storage, "serializable")) return;
+    Object.defineProperty(storage, "serializable", {
+      configurable: true,
+      get() {
+        const serializable = get.call(this);
+        if (!(serializable?.map instanceof Map)) return serializable;
+        return { ...serializable, map: imagesFirst(serializable.map) };
+      },
+    });
+  }
+
+  /**
+   * The new images first among the new annotations of `map`, `serializable`'s
+   * map, which pdf.js renders and writes in its order, page by page.
+   *
+   * @param {Map<string, any>} map
+   * @returns {Map<string, any>}
+   */
+  function imagesFirst(map) {
+    const entries = [...map];
+    const isNew = (/** @type {string} */ key) => key.startsWith(EDITOR_PREFIX);
+    const isImage = (/** @type {[string, any]} */ [key, value]) =>
+      isNew(key) && value?.annotationType === EDITOR_STAMP;
+    if (!entries.some(isImage)) return map;
+    return new Map([
+      ...entries.filter(([key]) => !isNew(key)),
+      ...entries.filter(isImage),
+      ...entries.filter((entry) => isNew(entry[0]) && !isImage(entry)),
+    ]);
   }
 
   /**
@@ -1581,7 +1719,15 @@
         if (!drawsMarks()) return;
         setTimeout(() => {
           if (!drawsMarks() || isDrawing()) return;
-          if (app.pdfViewer.annotationEditorMode === EDITOR_INK) endPencilDrawing(app);
+          const held = heldStroke?.straight ? heldStroke : null;
+          if (held) heldStroke = null;
+          if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) {
+            // Nothing.
+          } else if (held) {
+            straightenStroke(app, held);
+          } else {
+            endPencilDrawing(app);
+          }
           // pdf.js selects the new one, with its box and toolbar.
           uiManager(app)?.unselectAll();
         }, 0);
@@ -1602,6 +1748,593 @@
     for (let index = 0; index < app.pdfViewer.pagesCount; index++) {
       ui.getLayer(index)?.commitOrRemove();
     }
+  }
+
+  /**
+   * Follows Pencil's strokes, of any pointer, for one held still at its end
+   * for LINE_HOLD_TIME while it's straight enough: it then shows as a
+   * straight line from where it started to where the pointer is, which
+   * moving on before the lift still moves, and the lift makes it a drawing
+   * of that line alone (straightenStroke()), whose ends show to be dragged.
+   * A line's ends show too while the select tool has it selected alone.
+   *
+   * @param {any} app
+   */
+  function followLines(app) {
+    const pencil = () =>
+      app.pdfViewer?.annotationEditorMode === EDITOR_INK && !erasing && !areaTool;
+    // Before the pages' own listeners, and the select tool's.
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (lineDrag || !targetIn(event, PAGE)) return;
+        if (heldStroke) {
+          const second = !heldStroke.lifted;
+          forgetHeldStroke();
+          // A second finger: pdf.js ends the stroke, or zooms.
+          if (second) return;
+        }
+        if (startLineDrag(app, event)) return;
+        if (!pencil() || event.button !== 0 || isFingerKeptOff(app, event)) return;
+        if (pencilLine) {
+          pencilLine = null;
+          scheduleLineEnds();
+        }
+        followHeldStroke(app, event);
+      },
+      true,
+    );
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(
+        type,
+        (event) => {
+          const held = heldStroke;
+          const { pointerId, clientX, clientY } = /** @type {PointerEvent} */ (event);
+          if (held && pointerId === held.pointerId) {
+            if (held.straight && event.isTrusted) held.points.push(clientX, clientY);
+            held.lifted = true;
+            if (held.timer !== null) clearTimeout(held.timer);
+            held.timer = null;
+            if (!held.straight || type === "pointercancel") forgetHeldStroke();
+          }
+          scheduleLineEnds();
+        },
+        true,
+      );
+    }
+    window.addEventListener(
+      "pointermove",
+      (event) => {
+        const held = heldStroke;
+        if (held && event.pointerId === held.pointerId) moveHeldStroke(app, held, event);
+        else if (areaDrag && lineOverlay && !lineOverlay.root.hidden) scheduleLineEnds();
+      },
+      true,
+    );
+    window.addEventListener("keyup", () => scheduleLineEnds());
+    for (const name of [
+      "annotationeditormodechanged",
+      "annotationeditorstateschanged",
+      "scalechanging",
+      "rotationchanging",
+      "pagerendered",
+    ]) {
+      app.eventBus.on(name, () => {
+        if (name === "annotationeditormodechanged" && !pencil()) pencilLine = null;
+        scheduleLineEnds();
+      });
+    }
+  }
+
+  /**
+   * Starts following a stroke of Pencil's that a press starts.
+   *
+   * @param {any} app
+   * @param {PointerEvent} down
+   */
+  function followHeldStroke(app, down) {
+    const page = /** @type {HTMLElement | null} */ (targetIn(down, PAGE));
+    if (!page) return;
+    heldStroke = {
+      pointerId: down.pointerId,
+      page,
+      points: [down.clientX, down.clientY],
+      anchor: [down.clientX, down.clientY],
+      timer: null,
+      straight: false,
+      lifted: false,
+      drawn: new Set(page.querySelectorAll(".canvasWrapper svg.draw")),
+    };
+    holdStroke(app, heldStroke);
+  }
+
+  /**
+   * @param {any} app
+   * @param {HeldStroke} held
+   * @param {PointerEvent} move
+   */
+  function moveHeldStroke(app, held, move) {
+    const samples = move.getCoalescedEvents?.() ?? [];
+    for (const { clientX, clientY } of samples.length ? samples : [move]) {
+      held.points.push(clientX, clientY);
+    }
+    const [x, y] = [move.clientX, move.clientY];
+    if (held.straight) {
+      showHeldLine(held, [x, y]);
+    } else if (Math.hypot(x - held.anchor[0], y - held.anchor[1]) > LINE_HOLD_SLOP) {
+      held.anchor = [x, y];
+      holdStroke(app, held);
+    }
+  }
+
+  /**
+   * Waits LINE_HOLD_TIME for the pointer to move on, after which a stroke
+   * that's straight enough shows as a line.
+   *
+   * @param {any} app
+   * @param {HeldStroke} held
+   */
+  function holdStroke(app, held) {
+    if (held.timer !== null) clearTimeout(held.timer);
+    held.timer = setTimeout(() => {
+      held.timer = null;
+      if (heldStroke !== held || !isDrawing()) return;
+      const { points, anchor } = held;
+      const straight = window.PDFLionGeometry.isStraight([...points, ...anchor], LINE_LIMITS);
+      if (!straight || app.pdfViewer.annotationEditorMode !== EDITOR_INK) return;
+      held.straight = true;
+      // pdf.js's own stroke goes on below, unseen, until the lift.
+      for (const svg of held.page.querySelectorAll(".canvasWrapper svg.draw")) {
+        if (!held.drawn.has(svg)) svg.classList.add("pdflionStraightened");
+      }
+      showHeldLine(held, anchor);
+      logAction("Tool", "line");
+    }, LINE_HOLD_TIME);
+  }
+
+  /**
+   * Stops following the stroke being drawn, and shows nothing of it.
+   *
+   * @param {HeldStroke | null} [held] the stroke, if it's no longer heldStroke
+   */
+  function forgetHeldStroke(held = heldStroke) {
+    if (lineOverlay) lineOverlay.preview.hidden = true;
+    if (!held) return;
+    if (heldStroke === held) heldStroke = null;
+    if (held.timer !== null) clearTimeout(held.timer);
+    for (const svg of held.page.querySelectorAll("svg.pdflionStraightened")) {
+      svg.classList.remove("pdflionStraightened");
+    }
+  }
+
+  /**
+   * Shows a held stroke as the straight line it becomes, from its start to
+   * the pointer, in the look pdf.js draws it in.
+   *
+   * @param {HeldStroke} held
+   * @param {number[]} to where the pointer is, in the window
+   */
+  function showHeldLine(held, to) {
+    const layer = held.page.querySelector(".annotationEditorLayer");
+    const overlay = layer && overlayIn(layer);
+    if (!layer || !overlay) return;
+    const { preview } = overlay;
+    const drawing = held.page.querySelector(".canvasWrapper svg.pdflionStraightened");
+    const line = /** @type {SVGLineElement} */ (preview.querySelector("line"));
+    for (const name of ["stroke", "stroke-width", "stroke-opacity"]) {
+      const value = drawing?.getAttribute(name);
+      if (value) line.setAttribute(name, value);
+    }
+    const box = layer.getBoundingClientRect();
+    const at = (/** @type {number} */ x, /** @type {number} */ y) => [
+      ((x - box.left) / box.width) * 10000,
+      ((y - box.top) / box.height) * 10000,
+    ];
+    const [x1, y1] = at(held.points[0], held.points[1]);
+    const [x2, y2] = at(to[0], to[1]);
+    Object.entries({ x1, y1, x2, y2 }).forEach(([name, value]) =>
+      line.setAttribute(name, String(value)),
+    );
+    preview.hidden = false;
+  }
+
+  /**
+   * Ends Pencil's drawing of a stroke held still at its end, and replaces
+   * the drawing pdf.js made of it with one of the straight line from its
+   * first point to its last, with the same colour, thickness and opacity:
+   * one step to undo, as the stroke would have been.
+   *
+   * @param {any} app
+   * @param {HeldStroke} held
+   */
+  function straightenStroke(app, held) {
+    const ui = uiManager(app);
+    if (!ui || !app.pdfDocument) return;
+    /** @type {any[]} */
+    const made = [];
+    for (let index = 0; index < app.pdfViewer.pagesCount; index++) {
+      const layer = ui.getLayer(index);
+      if (!layer) continue;
+      // Its step to undo would put the stroke back (onceAdded() in draw.js).
+      layer.addUndoableEditor = (/** @type {any} */ editor) => made.push(editor);
+      try {
+        layer.commitOrRemove();
+      } finally {
+        delete layer.addUndoableEditor;
+      }
+    }
+    forgetHeldStroke(held);
+    const stroke = made.at(-1);
+    const data = stroke?.serialize(true);
+    const view = stroke && app.pdfViewer.getPageView(stroke.pageIndex);
+    if (!stroke || data?.paths?.points?.length !== 1 || view?.div !== held.page) {
+      // Not what was expected: the stroke stays, with its step to undo.
+      for (const editor of made) editor.parent?.addUndoableEditor(editor);
+      return;
+    }
+    // Where the pointer went, since pdf.js leaves out points near the last.
+    const { points } = held;
+    const ends = [
+      ...pdfPointIn(view, points[0], points[1]),
+      ...pdfPointIn(view, points.at(-2) ?? 0, points.at(-1) ?? 0),
+    ];
+    afterLines(async () => {
+      const line = await buildLine(ui, stroke, data, ends);
+      if (!line) {
+        stroke.parent?.addUndoableEditor(stroke);
+        return;
+      }
+      stroke.remove();
+      ui.addCommands({
+        cmd: () => restoreEditor(ui, line),
+        undo: () => line.remove(),
+        mustExec: false,
+      });
+      if (app.pdfViewer.annotationEditorMode === EDITOR_INK && !erasing && !areaTool) {
+        pencilLine = line;
+      }
+      scheduleLineEnds();
+    });
+  }
+
+  /**
+   * @param {any} view a page's view
+   * @param {number} clientX
+   * @param {number} clientY
+   * @returns {number[]} where a point of the window is on the page, in PDF
+   *   coordinates, also off it
+   */
+  function pdfPointIn(view, clientX, clientY) {
+    const { div } = view;
+    const { left, top } = div.getBoundingClientRect();
+    return view.viewport.convertToPdfPoint(
+      clientX - left - div.clientLeft,
+      clientY - top - div.clientTop,
+    );
+  }
+
+  /**
+   * Builds a drawing of a straight line, through the layer's deserialize(),
+   * as the eraser builds the pieces of a cut drawing, and adds it to its page
+   * with no step to undo.
+   *
+   * @param {any} ui
+   * @param {any} like the editor whose page and look it has
+   * @param {any} data its serialize(true)
+   * @param {number[]} ends x1, y1, x2, y2 in PDF coordinates
+   * @returns {Promise<any>} the line's editor, or null
+   */
+  async function buildLine(ui, like, data, ends) {
+    const layer = ui.getLayer(like.pageIndex);
+    if (!layer) return null;
+    const line = await layer.deserialize({
+      annotationType: EDITOR_INK,
+      color: data.color,
+      thickness: data.thickness,
+      opacity: data.opacity,
+      paths: { points: [Float32Array.from(ends)] },
+      // pdf.js replaces it with the box around the line.
+      rect: data.rect,
+      rotation: data.rotation,
+    });
+    if (line) addWithoutUndo(layer, line);
+    return line ?? null;
+  }
+
+  /**
+   * @param {any} editor
+   * @returns {{ editor: any, data: any, ends: number[] } | null} a line's
+   *   ends, in PDF coordinates, if it's a drawing of Pencil's of one stroke
+   *   of two points
+   */
+  function lineOf(editor) {
+    if (editor?.editorType !== "ink" || editor.isEmpty?.() || !editor.div || editor.div.hidden) {
+      return null;
+    }
+    const data = editor.serialize(true);
+    const strokes = data?.paths?.points;
+    if (strokes?.length !== 1 || strokes[0].length !== 4) return null;
+    return { editor, data, ends: [...strokes[0]] };
+  }
+
+  /**
+   * Runs a step of the lines' work once the steps before it are done.
+   *
+   * @param {() => unknown} step
+   */
+  function afterLines(step) {
+    linesDone = linesDone.then(step).catch((error) => {
+      console.error("Couldn't change the line:", error);
+    });
+  }
+
+  /**
+   * @param {any} app
+   * @returns {any} the line whose ends show: Pencil's last, while Pencil is
+   *   on, or the select tool's only selected editor, if it's a line
+   */
+  function lineWithEnds(app) {
+    const ui = uiManager(app);
+    if (!ui || overview) return null;
+    if (areaTool === "select") {
+      const selected = document.querySelectorAll(`${PAGE} .annotationEditorLayer .selectedEditor`);
+      return selected.length === 1 ? ui.getEditor(selected[0].id) ?? null : null;
+    }
+    const pencil = app.pdfViewer?.annotationEditorMode === EDITOR_INK && !erasing && !areaTool;
+    if (!pencil || !pencilLine) return null;
+    // Undone, erased or deleted meanwhile.
+    if (ui.getEditor(pencilLine.id) !== pencilLine) pencilLine = null;
+    return pencilLine;
+  }
+
+  /** @type {number | null} the frame the lines' ends show again at */
+  let lineEndsFrame = null;
+
+  /** Shows the ends of the line that has them at the next frame, or hides them. */
+  function scheduleLineEnds() {
+    const app = /** @type {any} */ (window).PDFViewerApplication;
+    if (!app) return;
+    lineEndsFrame ??= requestAnimationFrame(() => {
+      lineEndsFrame = null;
+      showLineEnds(app);
+    });
+  }
+
+  /** @param {any} app */
+  function showLineEnds(app) {
+    const line = lineDrag ? null : lineOf(lineWithEnds(app));
+    const layer = line?.editor.parent?.div;
+    const view = line && app.pdfViewer.getPageView(line.editor.pageIndex);
+    if (!line || !layer || !view?.viewport || areaDrag) {
+      if (lineOverlay) lineOverlay.root.hidden = true;
+      return;
+    }
+    const overlay = overlayIn(layer);
+    if (!overlay) return;
+    const { viewport } = view;
+    overlay.ends.forEach((end, index) => {
+      const [x, y] = viewport.convertToViewportPoint(line.ends[2 * index], line.ends[2 * index + 1]);
+      end.style.left = `${(100 * x) / viewport.width}%`;
+      end.style.top = `${(100 * y) / viewport.height}%`;
+    });
+    overlay.root.hidden = false;
+  }
+
+  /**
+   * @param {Element} layer a page's editing layer
+   * @returns {NonNullable<typeof lineOverlay>} what shows a line's ends and a
+   *   held stroke's line, moved into the layer
+   */
+  function overlayIn(layer) {
+    if (!lineOverlay) {
+      const svgNS = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(svgNS, "svg");
+      svg.setAttribute("viewBox", "0 0 10000 10000");
+      svg.setAttribute("preserveAspectRatio", "none");
+      const line = document.createElementNS(svgNS, "line");
+      line.setAttribute("vector-effect", "non-scaling-stroke");
+      line.setAttribute("stroke-linecap", "round");
+      svg.append(line);
+      const preview = createElement("div", { id: "pdflionLinePreview", ariaHidden: "true", hidden: true }, svg);
+      const ends = [0, 1].map(() =>
+        createElement("div", { className: "pdflionLineEnd", ariaHidden: "true" }),
+      );
+      const root = createElement("div", { id: "pdflionLineEnds", hidden: true }, ...ends);
+      lineOverlay = { root, preview, ends };
+    }
+    const { root, preview } = lineOverlay;
+    if (root.parentElement !== layer || preview.parentElement !== layer) layer.append(preview, root);
+    return lineOverlay;
+  }
+
+  /**
+   * A press on a shown line's end drags it, and with Pencil on, a press on
+   * the line drags the whole line, rather than drawing. The select tool
+   * drags a selected line itself.
+   *
+   * @param {any} app
+   * @param {PointerEvent} down
+   * @returns {boolean} whether it's taken
+   */
+  function startLineDrag(app, down) {
+    const ui = uiManager(app);
+    const overlay = lineOverlay;
+    if (!ui || !overlay || overlay.root.hidden || down.button !== 0) return false;
+    if (isFingerKeptOff(app, down)) return false;
+    const line = lineOf(lineWithEnds(app));
+    const place = placeOf(app, down);
+    if (!line || !place || place.pageIndex !== line.editor.pageIndex) return false;
+    const view = app.pdfViewer.getPageView(place.pageIndex);
+    const { ends } = line;
+    const radius = LINE_END_RADIUS / place.scale;
+    const distances = [0, 1].map((i) =>
+      Math.hypot(place.point[0] - ends[2 * i], place.point[1] - ends[2 * i + 1]),
+    );
+    const nearest = distances[0] <= distances[1] ? 0 : 1;
+    /** @type {0 | 1 | null} */
+    let end = null;
+    if (distances[nearest] <= radius) {
+      end = nearest;
+    } else {
+      const reach = PICK_RADIUS / place.scale;
+      const onLine = window.PDFLionGeometry.hitsStroke(ends, place.point, reach, line.data.thickness);
+      if (areaTool || !onLine) return false;
+    }
+    down.stopPropagation();
+    down.preventDefault();
+    const listening = new AbortController();
+    lineDrag = {
+      original: line.editor,
+      shown: line.editor,
+      points: ends,
+      next: ends,
+      end,
+      view,
+      from: place.point,
+      redrawing: false,
+      listening,
+    };
+    const drag = lineDrag;
+    overlay.root.hidden = true;
+    const options = { capture: true, signal: listening.signal };
+    window.addEventListener(
+      "pointermove",
+      (move) => {
+        if (move.pointerId !== down.pointerId) return;
+        move.stopPropagation();
+        move.preventDefault();
+        moveLine(ui, drag, move);
+      },
+      options,
+    );
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(
+        type,
+        (lift) => {
+          if (/** @type {PointerEvent} */ (lift).pointerId !== down.pointerId) return;
+          lift.stopPropagation();
+          endLineDrag(app, drag, line.data, type === "pointercancel");
+        },
+        options,
+      );
+    }
+    // Pencil's or the select tool's touches would scroll the page meanwhile.
+    window.addEventListener(
+      "touchmove",
+      (move) => {
+        if (move.cancelable) move.preventDefault();
+      },
+      { capture: true, passive: false, signal: listening.signal },
+    );
+    return true;
+  }
+
+  /**
+   * Moves the dragged end, or the line, to the pointer, kept on the page,
+   * and shows it so at the next frame.
+   *
+   * @param {any} ui
+   * @param {LineDrag} drag
+   * @param {PointerEvent} move
+   */
+  function moveLine(ui, drag, move) {
+    const { view, points, from, end } = drag;
+    const point = pdfPointIn(view, move.clientX, move.clientY);
+    const [x1, y1, x2, y2] = view.pdfPage?.view ?? [-Infinity, -Infinity, Infinity, Infinity];
+    const keep = (/** @type {number} */ x, /** @type {number} */ y) => [
+      Math.min(Math.max(x, x1), x2),
+      Math.min(Math.max(y, y1), y2),
+    ];
+    if (end === null) {
+      // The whole line, as far as both its ends stay on the page.
+      let [dx, dy] = [point[0] - from[0], point[1] - from[1]];
+      dx = Math.min(Math.max(dx, x1 - Math.min(points[0], points[2])), x2 - Math.max(points[0], points[2]));
+      dy = Math.min(Math.max(dy, y1 - Math.min(points[1], points[3])), y2 - Math.max(points[1], points[3]));
+      drag.next = [points[0] + dx, points[1] + dy, points[2] + dx, points[3] + dy];
+    } else {
+      const next = [...points];
+      [next[2 * end], next[2 * end + 1]] = keep(point[0], point[1]);
+      drag.next = next;
+    }
+    if (drag.redrawing) return;
+    drag.redrawing = true;
+    requestAnimationFrame(() => {
+      drag.redrawing = false;
+      afterLines(() => redrawLine(ui, drag));
+    });
+  }
+
+  /**
+   * Shows a dragged line where it is now, as a drawing in place of the one
+   * shown before, with no step to undo until the drag ends.
+   *
+   * @param {any} ui
+   * @param {LineDrag} drag
+   */
+  async function redrawLine(ui, drag) {
+    const { shown, next } = drag;
+    const data = drag.original.serialize(true) ?? shown.serialize(true);
+    if (!data) return;
+    const line = await buildLine(ui, drag.original, data, next);
+    if (!line) return;
+    shown.remove();
+    drag.shown = line;
+  }
+
+  /**
+   * Ends a drag of a line or its end: once it shows where it ended, it's one
+   * step to undo, which puts the line back as it was.
+   *
+   * @param {any} app
+   * @param {LineDrag} drag
+   * @param {any} data the line's serialize(true) at the start
+   * @param {boolean} cancelled
+   */
+  function endLineDrag(app, drag, data, cancelled) {
+    drag.listening.abort();
+    afterLines(async () => {
+      const ui = uiManager(app);
+      if (lineDrag === drag) lineDrag = null;
+      if (!ui) return;
+      const { original } = drag;
+      if (drag.shown !== original) {
+        // The last move may not have shown yet.
+        const moved = drag.shown.serialize(true)?.paths?.points?.[0];
+        if (!cancelled && (!moved || [...moved].some((value, i) => value !== drag.next[i]))) {
+          const line = await buildLine(ui, original, data, drag.next);
+          if (line) {
+            drag.shown.remove();
+            drag.shown = line;
+          }
+        }
+        const { shown } = drag;
+        if (cancelled) {
+          shown.remove();
+          restoreEditor(ui, original);
+        } else {
+          ui.addCommands({
+            cmd: () => {
+              original.remove();
+              restoreEditor(ui, shown);
+            },
+            undo: () => {
+              shown.remove();
+              restoreEditor(ui, original);
+            },
+            mustExec: false,
+          });
+        }
+      }
+      const now = drag.shown;
+      if (areaTool === "select") {
+        commitDrawing(ui);
+        ui.toggleSelected(now);
+      } else if (pencilLine === original) {
+        pencilLine = now;
+      }
+      logAction("Annotations", drag.end === null ? "line moved" : "line end moved");
+      scheduleLineEnds();
+    });
   }
 
   /**
@@ -3303,6 +4036,8 @@
     box.classList.toggle("hidden", !on);
     if (!on) cursor.hidden = true;
     showActiveTool();
+    pencilLine = null;
+    scheduleLineEnds();
   }
 
   /**
@@ -3991,6 +4726,8 @@
       button.setAttribute("aria-pressed", String(areaTool === name));
     }
     showActiveTool();
+    pencilLine = null;
+    scheduleLineEnds();
   }
 
   /**
@@ -4951,9 +5688,10 @@
   /**
    * Pen-only drawing, as iPadOS's "Only Draw with Apple Pencil": the first
    * pen to press on a page turns it on, unless it was ever turned on or off
-   * before, and its item in the ⋮ menu turns it off. While it's on and Pencil, Highlight
-   * or the eraser is on, a finger's press on a page never reaches pdf.js's
-   * layers, which would draw, select or erase with it. Its default stays, so
+   * before, and its item in the ⋮ menu turns it off. While it's on and any
+   * tool is, a finger's press on a page never reaches pdf.js's layers, which
+   * would draw, select or erase with it, nor PDFLion's tools: fingers act as
+   * with no tool on. Its default stays, so
    * the browser scrolls, and pdf.js's TouchManager, which follows touch
    * events, pinches. The eraser and its circle leave such fingers alone too.
    *
@@ -5095,16 +5833,13 @@
   /**
    * @param {any} app
    * @param {PointerEvent} event
-   * @returns {boolean} whether it's a finger that only scrolls and zooms:
-   *   pen-only drawing is on, and so is Pencil, Highlight or the eraser. The
-   *   select and screenshot tools, which draw nothing, take fingers too.
+   * @returns {boolean} whether it's a finger that only scrolls and zooms, as
+   *   with no tool on: pen-only drawing is on, and so is a tool, any of them,
+   *   Pencil, Highlight, Text, the eraser, the select and screenshot tools.
    */
   function isFingerKeptOff(app, event) {
     return (
-      penOnly &&
-      !areaTool &&
-      event.pointerType === "touch" &&
-      PEN_TOOLS.has(app.pdfViewer?.annotationEditorMode)
+      penOnly && event.pointerType === "touch" && isToolMode(app.pdfViewer?.annotationEditorMode)
     );
   }
 
@@ -5316,18 +6051,15 @@
       "touchstart",
       (event) => {
         const [touch] = event.touches;
-        const mode = app.pdfViewer?.annotationEditorMode;
+        // The eraser and the area tools are in ink mode, a tool too.
         const drawsWithFingers =
-          mode !== EDITOR_NONE &&
-          mode !== EDITOR_DISABLE &&
+          isToolMode(app.pdfViewer?.annotationEditorMode) &&
           !isFingerKeptOff(app, /** @type {any} */ ({ pointerType: "touch" }));
         swipe =
           event.touches.length === 1 &&
           /** @type {any} */ (touch).touchType !== "stylus" &&
           isPageMode() &&
-          !drawsWithFingers &&
-          !erasing &&
-          !areaTool
+          !drawsWithFingers
             ? { x: touch.clientX, y: touch.clientY, time: event.timeStamp }
             : null;
       },
@@ -5994,6 +6726,13 @@
       },
       true,
     );
+    // The lift of a press that opened the menu sends no mouse events and no
+    // click, through which Safari would focus this frame, and the web app's
+    // menu, the shell's, would close as its window lost the focus.
+    element.addEventListener("touchend", (event) => opened && event.preventDefault(), {
+      capture: true,
+      passive: false,
+    });
     element.addEventListener("keydown", () => {
       opened = false;
     });

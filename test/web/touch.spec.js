@@ -20,6 +20,26 @@ import { dispatch, inViewer, line, longPress, pencilStroke, touchscreen } from "
 const NAME = "compressed.tracemonkey-pldi-09.pdf";
 
 /**
+ * Presses an element with a finger, as Pointer and Touch Events, and lifts
+ * it after a while.
+ *
+ * @param {Frame} frame
+ * @param {string} selector
+ * @param {number} time in ms
+ * @returns {Promise<boolean>} whether the lift's touchend was cancelled
+ */
+async function liftOf(frame, selector, time) {
+  const finger = { pointerType: /** @type {const} */ ("touch"), pointerId: 22, identifier: 22 };
+  const events = await dispatch(frame, selector, [
+    { ...finger, type: "pointerdown", at: [0.5, 0.5] },
+    { ...finger, type: "touchstart", at: [0.5, 0.5] },
+    { ...finger, type: "touchend", at: [0.5, 0.5], wait: time },
+    { ...finger, type: "pointerup", at: [0.5, 0.5] },
+  ]);
+  return events.find(({ type }) => type === "touchend")?.cancelled ?? false;
+}
+
+/**
  * @param {Page} page
  * @returns {Promise<Frame>} the paper's viewer, opened from Home
  */
@@ -114,7 +134,9 @@ test("a long press on a favourite opens its menu without using it, and a drag af
   await frame.locator("#viewerContainer").tap({ position: { x: 20, y: 200 } });
   await expect(page.locator(".menu")).toHaveCount(0);
 
-  await longPress(frame, favourite);
+  // Its lift sends Safari no click, which would focus the frame and so close
+  // the shell's menu.
+  expect(await liftOf(frame, favourite, 700)).toBe(true);
   await expect.poll(() => menuItems(page)).toEqual(["Edit Favourite", "Remove Favourite"]);
   await frame.locator(favourite).dispatchEvent("dragstart");
   await expect(page.locator(".menu")).toHaveCount(0);
@@ -229,6 +251,14 @@ test("a long press on a Home card or a tab opens its menu", async ({ page }) => 
   // Its tab stays Home.
   expect((await stripTabs(page)).find(({ active }) => active)?.home).toBe(true);
   await page.keyboard.press("Escape");
+  await expect(page.locator(".menu")).toHaveCount(0);
+
+  // The lift of a long press sends Safari no click, which would focus Home's
+  // frame and so close the shell's menu. A tap's lift still does.
+  expect(await liftOf(home, ".card", 700)).toBe(true);
+  await expect.poll(() => menuItems(page)).toEqual(["Open", "Share…", "Rename…", "Delete…"]);
+  await page.keyboard.press("Escape");
+  expect(await liftOf(home, ".card", 100)).toBe(false);
   await expect(page.locator(".menu")).toHaveCount(0);
 
   await longPress(page.mainFrame(), "#tabs .tab:not(.home)");

@@ -4860,11 +4860,12 @@ describe("bridge.js pen-only drawing", () => {
     assert.deepEqual(bridge.pdflion.storedToolSettings, []);
   });
 
-  it("keeps a finger's presses on pages from pdf.js while it's on, with Pencil, Highlight or the eraser", async () => {
+  it("keeps a finger's presses on pages from pdf.js while it's on, with any tool", async () => {
     const bridge = await withPenOnly({ penOnly: true, penOnlyChosen: true });
     for (const [mode, kept] of [
       [0, false],
-      [3, false],
+      [3, true],
+      [13, true],
       [9, true],
       [15, true],
     ]) {
