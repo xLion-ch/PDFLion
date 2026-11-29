@@ -581,6 +581,20 @@
   /** @type {AreaToolName | null} the one that's on */
   let areaTool = null;
 
+  /**
+   * @typedef {object} Tool a tool that was on, to turn on again
+   * @property {number} mode pdf.js's `AnnotationEditorType`
+   * @property {AreaToolName | null} area the select or screenshot tool
+   * @property {boolean} erasing whether the eraser was
+   */
+
+  /**
+   * @type {Tool | null} the tool that was on before a paste turned the select
+   *   tool on to move what it pasted, which a press that lets go of it turns
+   *   on again: see startAreaPress()
+   */
+  let returnTool = null;
+
   /** @type {Record<AreaToolName, HTMLButtonElement> | null} their buttons */
   let areaButtons = null;
 
@@ -3022,6 +3036,8 @@
   ) {
     const { eventBus, pdfViewer, viewsManager } = app;
     const { currentScaleValue, pagesRotation, scrollMode, spreadMode } = pdfViewer;
+    // pdf.js opens a document with no tool on.
+    const tool = currentTool(app);
     // The thumbnails while the overview is open. It stays open, since
     // followOverview() ignores pdf.js switching views while the document loads.
     const sidebarView = viewsManager?.visibleView ?? SIDEBAR_NONE;
@@ -3049,6 +3065,7 @@
       // pages. pagesPromise rejects if it can't set them up, and then no
       // event comes. The page to show must load too.
       await Promise.all([shown, pdfViewer.pagesPromise, app.pdfDocument.getPage(page)]);
+      restoreTool(app, tool);
       pdfViewer.scrollMode = scrollMode;
       pdfViewer.spreadMode = spreadMode;
       // The overview may have opened meanwhile, which needs the thumbnails.
@@ -3087,10 +3104,43 @@
   }
 
   /**
-   * @param {any} eventBus
-   * @param {string} name
-   * @returns {Promise<void>} settles when pdf.js next dispatches `name`
+   * Turns a tool on again as it was: pdf.js's own, or the eraser, the select
+   * or the screenshot tool, in its ink mode, after reopen(), or once a pasted
+   * image is let go (returnTool). Not Stamp mode, which has no button.
+   *
+   * @param {any} app
+   * @param {Tool} tool
    */
+  function restoreTool(app, { mode, area, erasing: wasErasing }) {
+    if (!isToolMode(mode) || mode === EDITOR_STAMP) return;
+    if (!uiManager(app) || app.pdfViewer.annotationEditorMode === EDITOR_DISABLE) return;
+    const inInk = app.pdfViewer.annotationEditorMode === EDITOR_INK;
+    // After reopen(), pdf.js's switch to none may not have come yet, which
+    // would end them, and they'd show on in none.
+    if (!inInk) {
+      stopAreaTool(app);
+      stopErasing(app);
+    }
+    if (area) {
+      startAreaTool(app, area);
+    } else if (wasErasing) {
+      startErasing(app);
+    } else if (inInk && mode === EDITOR_INK) {
+      stopAreaTool(app, EDITOR_INK);
+      stopErasing(app, EDITOR_INK);
+    } else if (app.pdfViewer.annotationEditorMode !== mode) {
+      app.eventBus.dispatch("switchannotationeditormode", { source: null, mode });
+    }
+  }
+
+  /**
+   * @param {any} app
+   * @returns {Tool} the tool that's on now
+   */
+  function currentTool(app) {
+    return { mode: app.pdfViewer?.annotationEditorMode ?? EDITOR_NONE, area: areaTool, erasing };
+  }
+
   /**
    * @param {any} app
    * @param {number} mode an `AnnotationEditorType`
@@ -3116,6 +3166,11 @@
     });
   }
 
+  /**
+   * @param {any} eventBus
+   * @param {string} name
+   * @returns {Promise<void>} settles when pdf.js next dispatches `name`
+   */
   function nextEvent(eventBus, name) {
     return new Promise((resolve) => eventBus.on(name, () => resolve(), { once: true }));
   }
@@ -4793,6 +4848,7 @@
   function startAreaTool(app, name) {
     const ui = uiManager(app);
     if (!ui || areaTool === name) return;
+    returnTool = null;
     endAreaDrag();
     // The eraser works in ink mode too, which stays.
     if (erasing) stopErasing(app);
@@ -4819,6 +4875,7 @@
    *   changed tools already, or another of PDFLion's takes ink mode over.
    */
   function stopAreaTool(app, mode) {
+    returnTool = null;
     if (!areaTool) return;
     endAreaDrag();
     if (areaTool === "select") {
@@ -4906,6 +4963,15 @@
     event.stopPropagation();
     event.preventDefault();
     const picked = areaTool === "select" ? editorAt(app, place) : null;
+    if (areaTool === "select" && returnTool && !picked && !addsToSelection(event)) {
+      // It lets go of what was pasted: back to the tool that was on, which
+      // the screenshot tool takes the press in at once.
+      const back = returnTool;
+      commitDrawing(ui);
+      restoreTool(app, back);
+      logAction("Tool", "back after paste");
+      if (areaTool !== "screenshot") return;
+    }
     if (picked) dragSelection(ui, picked, event);
     else drawMarquee(app, event);
   }
@@ -5702,6 +5768,7 @@
     const ui = uiManager(app);
     const mode = app.pdfViewer.annotationEditorMode;
     if (!ui || mode === EDITOR_DISABLE) return;
+    const before = currentTool(app);
     if (mode !== EDITOR_STAMP) {
       const changed = modeChanged(app, EDITOR_STAMP);
       app.eventBus.dispatch("switchannotationeditormode", { source: null, mode: EDITOR_STAMP });
@@ -5722,6 +5789,7 @@
     const selecting = app.pdfViewer.annotationEditorMode === EDITOR_INK ? null : modeChanged(app, EDITOR_INK);
     startAreaTool(app, "select");
     await selecting;
+    returnAfterPaste(before);
     if (!editor) return;
     // It loads in the background, and pdf.js selects it as it shows, which
     // in the select tool keeps it selected (followAreaTools()).
@@ -5768,6 +5836,7 @@
   async function pasteEditorsAt(app, place, json) {
     const ui = uiManager(app);
     if (!ui || app.pdfViewer.annotationEditorMode === EDITOR_DISABLE) return;
+    const toolBefore = currentTool(app);
     if (areaTool !== "select") {
       const changed =
         app.pdfViewer.annotationEditorMode === EDITOR_INK
@@ -5786,6 +5855,18 @@
       (editor) => editor.isSelected && !before.has(editor),
     );
     moveEditorsTo(pasted, place.point);
+    returnAfterPaste(toolBefore);
+  }
+
+  /**
+   * Has the next press in the select tool that lets go of what a paste put
+   * there turn the tool that was on before on again, if one was.
+   *
+   * @param {Tool} before
+   */
+  function returnAfterPaste(before) {
+    const wasTool = isToolMode(before.mode) && before.mode !== EDITOR_STAMP;
+    returnTool = areaTool === "select" && wasTool && before.area !== "select" ? before : null;
   }
 
   /**
