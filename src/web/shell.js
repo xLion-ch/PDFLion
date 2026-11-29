@@ -37,15 +37,18 @@ import {
 } from "../shared/tools.js";
 import {
   CLOSE,
+  COPY,
   DELETE,
   OK,
   RENAME,
   RESTART_NOW,
   SHARE,
+  actionLog,
   closeUnsavedPrompt,
   closedNotInFiles,
   deletePrompt,
   formatSize,
+  isActionReport,
   isPageDialog,
   notAPdf,
   notInFilesExplanation,
@@ -777,6 +780,7 @@ const VIEWER_MESSAGES = {
   openFiles: (_tab, files, dropped) => isFileList(files) && openFiles(files, dropped === true),
   newDocument: () => newDocument(),
   showAbout: () => showAbout(),
+  actionLog: (tab, report) => isActionReport(report) && showActionLog(tab, report),
   key: (_tab, action) => typeof action === "string" && runShortcut(action),
   commandDone(tab, id, result) {
     const pending = pendingCommands.get(id);
@@ -850,6 +854,33 @@ async function showPageDialog(tab, reason, items) {
     return false;
   }
   return dialogs.confirm({ message, detail }, confirm, { cancelByDefault });
+}
+
+/**
+ * Shows a document's action log, which its viewer sent from the ⋮ menu, as
+ * the desktop's Help > Action Log does, after the app's version and the
+ * browser's. Copy puts it on the clipboard as text.
+ *
+ * @param {Tab} tab
+ * @param {string} log the viewer's, checked with isActionReport()
+ */
+async function showActionLog(tab, log) {
+  const standalone = /** @type {any} */ (navigator).standalone ? ", Home Screen app" : "";
+  const report = [
+    `PDFLion ${VERSION} (web app${standalone}), pdf.js ${PDFJS_VERSION}`,
+    `Browser: ${navigator.userAgent}, ${navigator.language}`,
+    log,
+  ].join("\n");
+  await dialogs.showDialog(actionLog(tab.name, report), {
+    buttons: [OK, COPY],
+    defaultButton: COPY,
+    cancelButton: OK,
+    log: true,
+    onChoose: (button) => {
+      if (button !== COPY) return;
+      navigator.clipboard?.writeText(report).catch((error) => console.error("Couldn't copy the action log:", error));
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------

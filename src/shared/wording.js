@@ -37,6 +37,8 @@ export let CLOSE = t("close");
 /** Export…'s buttons. */
 export let SETTINGS_ONLY = t("settingsOnly");
 export let SETTINGS_AND_DOCUMENTS = t("settingsAndDocuments");
+/** Action Log's button that copies it. */
+export let COPY = t("copy");
 
 onLanguageChange(() => {
   OK = t("ok");
@@ -54,6 +56,7 @@ onLanguageChange(() => {
   CLOSE = t("close");
   SETTINGS_ONLY = t("settingsOnly");
   SETTINGS_AND_DOCUMENTS = t("settingsAndDocuments");
+  COPY = t("copy");
 });
 
 /**
@@ -713,4 +716,27 @@ export function webAppNotDownloaded() {
  */
 export function webAppUnavailable(reason) {
   return { message: t("webAppUnavailable"), detail: t("webAppUnavailableDetail", { reason }) };
+}
+
+/** Longer than any action log bridge.js writes, of at most 50 short lines. */
+const MAX_ACTION_REPORT = 64 * 1024;
+
+/**
+ * @param {unknown} report what the viewer sent as its action log
+ * @returns {report is string} whether it can be shown, as plain text
+ */
+export function isActionReport(report) {
+  return typeof report === "string" && report.length > 0 && report.length <= MAX_ACTION_REPORT;
+}
+
+/**
+ * The action log of a document, for Help > Action Log, or the web app's ⋮
+ * menu, with Copy and OK.
+ *
+ * @param {string} name the document's
+ * @param {string} report what the host knows of itself, then the viewer's log
+ * @returns {Text & { detail: string }}
+ */
+export function actionLog(name, report) {
+  return { message: t("actionLogTitle", { name }), detail: report };
 }

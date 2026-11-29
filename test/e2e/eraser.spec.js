@@ -269,6 +269,9 @@ test("a pen's eraser end with no tool on turns the eraser on, and erases the fil
   await eraseWithPen(page, [[x, y - 30], [x, y + 30]]);
   await expect.poll(() => isErasing(page)).toBe(true);
   await expect(page.locator("#pdflionEditorEraserButton")).toHaveClass(/toggled/);
+  // No drawings shows nothing yet: pdf.js had none before ink mode either.
+  // The erase is done once the document is edited, or Save would write nothing.
+  await expect.poll(() => isEdited(app, page)).toBe(true);
   await expect.poll(() => drawings(page)).toEqual([]);
 
   await clickMenu(app, page, "save");

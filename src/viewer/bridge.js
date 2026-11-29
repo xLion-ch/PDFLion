@@ -737,6 +737,270 @@
     ["isometric", "backgroundIsometric", "insertIsometricPage"],
   ];
 
+  /** How many entries the action log keeps: see logAction(). */
+  const ACTION_LOG_SIZE = 50;
+
+  /**
+   * What happens to the document, for Help > Action Log (desktop) or the ⋮
+   * menu's Action Log… (web app), to tell what led to a problem. Entries are
+   * in English, for whoever debugs, and name no file, no text of the
+   * document and nothing typed, so that a log can be shared as it is.
+   * @typedef {object} LoggedAction
+   * @property {number} time when it last happened, as Date.now() has it
+   * @property {string} kind such as "Command" or "Zoom"
+   * @property {string} detail
+   * @property {string | null} from for a kind that merges, its first detail
+   *   in a row of them, such as the zoom before a run of zooming
+   * @property {number} count how many times in a row it happened
+   */
+
+  /** @type {LoggedAction[]} the last ACTION_LOG_SIZE, oldest first */
+  const actionLog = [];
+
+  /**
+   * Kinds that happen in runs, as while scrolling or zooming, which merge
+   * into one entry, from the first detail to the last.
+   */
+  const MERGED_ACTIONS = new Set(["Page", "Zoom", "Tool setting"]);
+
+  /** pdf.js's tools by their `AnnotationEditorType`, for the log. */
+  const TOOL_NAMES = {
+    [EDITOR_DISABLE]: "disabled",
+    [EDITOR_NONE]: "none",
+    3: "Text",
+    [EDITOR_HIGHLIGHT]: "Highlight",
+    [EDITOR_STAMP]: "Image",
+    [EDITOR_INK]: "Pencil",
+    101: "Signature",
+    102: "Comment",
+  };
+
+  /** The tool the log last named, so that it names each change once. */
+  let loggedTool = "";
+
+  /**
+   * Adds an action to the log. The same action again counts it, and a kind
+   * of MERGED_ACTIONS merges with the entry before it, if that's of its kind.
+   *
+   * @param {string} kind
+   * @param {unknown} [detail]
+   */
+  function logAction(kind, detail = "") {
+    const text = String(detail).slice(0, 200);
+    const last = actionLog.at(-1);
+    const time = Date.now();
+    if (last?.kind === kind && last.detail === text) {
+      last.count++;
+      last.time = time;
+      return;
+    }
+    if (last?.kind === kind && MERGED_ACTIONS.has(kind)) {
+      last.from ??= last.detail;
+      last.detail = text;
+      last.count = 1;
+      last.time = time;
+      return;
+    }
+    actionLog.push({ time, kind, detail: text, from: null, count: 1 });
+    if (actionLog.length > ACTION_LOG_SIZE) actionLog.shift();
+  }
+
+  /**
+   * @param {unknown} error
+   * @returns {string} its first line, as an action's detail
+   */
+  function describeError(error) {
+    const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+    return text.split("\n", 1)[0];
+  }
+
+  /**
+   * @param {any} app
+   * @returns {string} the tool that's on, PDFLion's own too
+   */
+  function toolName(app) {
+    if (erasing) return `Eraser (${eraser.mode}, ${eraser.size} pt)`;
+    if (areaTool === "select") return "Select";
+    if (areaTool === "screenshot") return "Screenshot";
+    const mode = app.pdfViewer?.annotationEditorMode;
+    return TOOL_NAMES[mode] ?? `mode ${mode}`;
+  }
+
+  /**
+   * Logs the tool, once each time it changes.
+   *
+   * @param {any} app
+   */
+  function logTool(app) {
+    const name = toolName(app);
+    if (name === loggedTool) return;
+    loggedTool = name;
+    logAction("Tool", name);
+  }
+
+  /**
+   * Logs what pdf.js and the page tell of the document and of what's done
+   * with it, besides what the bridge logs as it acts: commands, saves, page
+   * changes and dialogs.
+   *
+   * @param {any} app
+   */
+  function followActions(app) {
+    const { eventBus } = app;
+    eventBus.on("documentloaded", () =>
+      logAction(reopening ? "Reopened" : "Opened", `${app.pdfDocument?.numPages} pages`),
+    );
+    eventBus.on("documenterror", (/** @type {any} */ { reason }) =>
+      logAction("Open failed", reason ?? "unknown"),
+    );
+    eventBus.on("pagesedited", (/** @type {any} */ { type }) => logAction("Pages edited", type));
+    eventBus.on("annotationeditormodechanged", () => logTool(app));
+    eventBus.on("editingaction", (/** @type {any} */ { name }) => logAction("Editing action", name));
+    eventBus.on("switchannotationeditorparams", (/** @type {any} */ { type, value }) =>
+      logAction("Tool setting", `${type} = ${typeof value === "object" ? JSON.stringify(value) : value}`),
+    );
+    eventBus.on("scalechanging", (/** @type {any} */ { scale, presetValue }) =>
+      logAction("Zoom", presetValue && Number.isNaN(Number(presetValue)) ? presetValue : `${Math.round(scale * 100)}%`),
+    );
+    eventBus.on("pagechanging", (/** @type {any} */ { pageNumber }) => logAction("Page", pageNumber));
+    eventBus.on("rotationchanging", (/** @type {any} */ { pagesRotation }) =>
+      logAction("View rotation", `${pagesRotation}°`),
+    );
+    eventBus.on("scrollmodechanged", (/** @type {any} */ { mode }) => logAction("Scroll mode", mode));
+    eventBus.on("spreadmodechanged", (/** @type {any} */ { mode }) => logAction("Spread mode", mode));
+    eventBus.on("presentationmodechanged", (/** @type {any} */ { state }) =>
+      logAction("Presentation mode", state),
+    );
+    eventBus.on("sidebarviewchanged", (/** @type {any} */ { view }) => logAction("Sidebar view", view));
+    // Not the query, which is the user's.
+    eventBus.on("find", (/** @type {any} */ { type }) => logAction("Find", type || "find"));
+    eventBus.on("beforeprint", () => logAction("Print", "started"));
+    eventBus.on("afterprint", () => logAction("Print", "ended"));
+
+    // Presses on pages, by pointer, which tells pens, fingers and mice
+    // apart, and the presses the browser cancelled, as Safari does when it
+    // pans or begins a long press of its own.
+    for (const type of ["pointerdown", "pointercancel"]) {
+      window.addEventListener(
+        type,
+        (/** @type {PointerEvent} */ event) => {
+          const page = /** @type {Element | null} */ (event.target)?.closest?.(PAGE);
+          if (!page) return;
+          const button = event.button > 0 ? ` button ${event.button}` : "";
+          const where = `page ${page.getAttribute("data-page-number")}`;
+          logAction(type === "pointerdown" ? "Press" : "Press cancelled", `${event.pointerType}${button}, ${where}`);
+        },
+        { capture: true, passive: true },
+      );
+    }
+    document.addEventListener("visibilitychange", () => logAction("Visibility", document.visibilityState));
+  }
+
+  /**
+   * Logs uncaught errors, and what pdf.js and the bridge report with
+   * console.error() and console.warn(), such as pdf.js's warnings about a
+   * damaged file, still sending them on to the console.
+   */
+  function followErrors() {
+    window.addEventListener("error", (/** @type {ErrorEvent} */ event) =>
+      logAction("Error", describeError(event.error ?? event.message)),
+    );
+    window.addEventListener("unhandledrejection", (/** @type {PromiseRejectionEvent} */ event) =>
+      logAction("Error", describeError(event.reason)),
+    );
+    for (const [level, kind] of /** @type {const} */ ([["error", "Error"], ["warn", "Warning"]])) {
+      const original = console[level];
+      if (typeof original !== "function") continue;
+      console[level] = function (/** @type {unknown[]} */ ...args) {
+        try {
+          logAction(kind, args.map((arg) => (arg instanceof Error ? describeError(arg) : String(arg))).join(" "));
+        } catch {
+          // An argument that can't be a string is the console's to show.
+        }
+        return original.apply(this, args);
+      };
+    }
+  }
+
+  /**
+   * Asks the host for a page dialog, and logs what it asked and the answer.
+   *
+   * @param {string} reason
+   * @param {string[]} [items]
+   * @returns {Promise<boolean>}
+   */
+  async function pageDialog(reason, items) {
+    const answer = await window.pdflion.pageDialog(reason, items);
+    logAction("Dialog", `${reason}${items?.length ? ` (${items.join(", ")})` : ""}: ${answer ? "went ahead" : "no"}`);
+    return answer;
+  }
+
+  /**
+   * The action log, with what the document is like now, as Action Log shows
+   * it. The host adds its own and the system's versions.
+   *
+   * @param {any} app
+   * @returns {Promise<string>}
+   */
+  async function actionReport(app) {
+    const { pdfDocument, pdfViewer } = app;
+    const lines = [];
+    if (pdfDocument) {
+      const info = (await pdfDocument.getMetadata().catch(() => null))?.info ?? {};
+      const document = [
+        `${pdfDocument.numPages} pages`,
+        pdfViewer.pagesCount !== pdfDocument.numPages && `${pdfViewer.pagesCount} shown`,
+        documentSize > 0 && `${documentSize} bytes`,
+        info.PDFFormatVersion && `PDF ${info.PDFFormatVersion}`,
+        info.IsSignaturesPresent && "signed",
+        lockReason(pdfDocument, info),
+        info.IsXFAPresent && "XFA",
+        info.IsAcroFormPresent && "form",
+      ];
+      lines.push(`Document: ${document.filter(Boolean).join(", ")}`);
+    } else {
+      lines.push("Document: none loaded");
+    }
+    const state = [
+      `page ${app.page}`,
+      `zoom ${Math.round((pdfViewer.currentScale ?? 0) * 100)}% (${pdfViewer.currentScaleValue})`,
+      `rotation ${pdfViewer.pagesRotation}°`,
+      `scroll mode ${pdfViewer.scrollMode}`,
+      `spread mode ${pdfViewer.spreadMode}`,
+      `tool ${toolName(app)}`,
+      edited ? "edited" : "unedited",
+      hasPageChanges(app) && "page changes",
+      newFile && `new file of ${newFile}`,
+      busy && "busy",
+      overview && "page overview",
+    ];
+    lines.push(`State: ${state.filter(Boolean).join(", ")}`);
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches;
+    const viewer = [
+      `${window.innerWidth} × ${window.innerHeight} px at ${window.devicePixelRatio}×`,
+      `pointer ${coarse ? "coarse" : "fine"}`,
+      `pen-only drawing ${penOnly ? "on" : "off"}${penOnlyChosen ? " (chosen)" : ""}`,
+      `toolbar step ${toolbarStepShown()}`,
+      navigator.language,
+      window.pdfjsLib?.version && `pdf.js ${window.pdfjsLib.version}`,
+    ];
+    lines.push(`Viewer: ${viewer.filter(Boolean).join(", ")}`);
+    lines.push("", `Last ${actionLog.length} actions, oldest first:`);
+    for (const { time, kind, detail, from, count } of actionLog) {
+      const at = new Date(time);
+      const clock = `${at.toTimeString().slice(0, 8)}.${String(at.getMilliseconds()).padStart(3, "0")}`;
+      const text = `${from === null ? "" : `${from} → `}${detail}`;
+      lines.push(`${clock}  ${kind}${text ? `: ${text}` : ""}${count > 1 ? ` ×${count}` : ""}`);
+    }
+    return lines.join("\n");
+  }
+
+  /** @returns {number} how many of TOOLBAR_STEPS the toolbar takes now */
+  function toolbarStepShown() {
+    const container = document.getElementById("toolbarContainer");
+    return container ? TOOLBAR_STEPS.filter((name) => container.classList.contains(name)).length : 0;
+  }
+
   /**
    * Commands main sends, mostly from the menu, mapped to pdf.js calls. What a
    * command returns goes back to main.
@@ -774,6 +1038,8 @@
     // The web app's: Share, and saving at once, as before a tab closes.
     share: (app) => share(app),
     saveNow: (app) => saveNow(app),
+    // Help > Action Log: the log, with what the document is like now.
+    actionLog: (app) => actionReport(app),
   };
 
   // The page gets key events before the native menu, on macOS and Windows
@@ -844,6 +1110,7 @@
     });
 
     const app = window.PDFViewerApplication;
+    followErrors();
     loadDocumentsInParts(app);
     // pdf.js hasn't bound its events yet.
     addFilesAsPageChanges(app);
@@ -869,9 +1136,13 @@
     addScrollbar();
     guardPageTools(app);
     app.initializedPromise.then(() => {
-      window.pdflion.onCommand((command) =>
-        Object.hasOwn(COMMANDS, command) ? COMMANDS[command](app) : null,
-      );
+      // Before the bridge's other listeners, so that what they do comes after.
+      followActions(app);
+      window.pdflion.onCommand((command) => {
+        if (!Object.hasOwn(COMMANDS, command)) return null;
+        if (command !== "actionLog") logAction("Command", command);
+        return COMMANDS[command](app);
+      });
       // After pdf.js's own listeners, which come with the views manager.
       followOverview(app);
       // After the overview's, whose Esc comes first.
@@ -1088,7 +1359,9 @@
    * @param {any} app
    */
   function updateEdited(app) {
+    const wasEdited = edited;
     edited = storageEdited || reopenedEdited || hasPageChanges(app);
+    if (edited !== wasEdited) logAction("Edited", edited ? "yes" : "no");
     window.pdflion.setEdited(edited);
     if (autosaves) scheduleAutosave(app);
   }
@@ -1159,13 +1432,21 @@
    * @returns {Promise<boolean>} whether the document was saved
    */
   async function save(app, write) {
-    if (busy) return false;
+    const as = write === window.pdflion.saveAs && !autosaves ? "Save As" : "Save";
+    if (busy) {
+      logAction(as, "not now, busy");
+      return false;
+    }
     endPencilDrawing(app);
+    logAction(as, "started");
     busy = true;
     editedWhileSaving = false;
     updatePageButtons(app);
     try {
-      if (!(await confirmRewrite(app))) return false;
+      if (!(await confirmRewrite(app))) {
+        logAction(as, "not rewritten");
+        return false;
+      }
       const pageChanges = hasPageChanges(app);
       let bytes, url;
       await app.pdfScriptingManager.dispatchWillSave();
@@ -1175,7 +1456,11 @@
       } finally {
         await app.pdfScriptingManager.dispatchDidSave();
       }
-      if (!url) return false; // Still edited, whatever saveDocument() reported.
+      if (!url) {
+        logAction(as, `not saved by the host, ${bytes.length} bytes`);
+        return false; // Still edited, whatever saveDocument() reported.
+      }
+      logAction(as, `saved, ${bytes.length} bytes${pageChanges ? ", as a new file" : ""}`);
       documentSize = bytes.length;
       savedSinceOpened = true;
       storageEdited = editedWhileSaving;
@@ -1196,6 +1481,9 @@
       noteDroppable(app);
       sendThumbnail(app);
       return true;
+    } catch (error) {
+      logAction(as, `failed: ${describeError(error)}`);
+      throw error;
     } finally {
       busy = false;
       updatePageButtons(app);
@@ -1220,7 +1508,9 @@
         if (typeof original !== "function") continue;
         ui[name] = function (/** @type {any[]} */ ...args) {
           const result = original.apply(this, args);
-          editorChanged(app, name === "addCommands" && args[0]?.type === DRAW_STEP);
+          const stroke = name === "addCommands" && args[0]?.type === DRAW_STEP;
+          logAction("Annotations", stroke ? "stroke" : name === "addCommands" ? "change" : name);
+          editorChanged(app, stroke);
           return result;
         };
       }
@@ -1487,7 +1777,7 @@
   async function askToDrop(several) {
     const items = toDrop(await droppable, several);
     if (items.length === 0) return true;
-    if (!(await window.pdflion.pageDialog("rewrite", items))) return false;
+    if (!(await pageDialog("rewrite", items))) return false;
     for (const item of items) dropAgreed.add(item);
     return true;
   }
@@ -1633,6 +1923,7 @@
    * @returns {Promise<boolean>} whether the page was inserted
    */
   function insertPage(app, background, fromThumbnails = false) {
+    logAction("Insert page", background);
     return runPageChange(app, () => {
       // The page to insert after, which is also the new page's index.
       const index = ((overview || fromThumbnails) && checkedPages().at(-1)) || app.page;
@@ -1679,6 +1970,7 @@
     return runPageChange(app, () => {
       const checked = checkedPages();
       const pages = checked.length > 0 ? checked : [app.page];
+      logAction("Rotate pages", `${delta}°, ${pages.length} pages`);
       const change = (/** @type {Uint8Array} */ bytes) =>
         updateDocument(bytes, (document, { degrees }) => {
           for (const number of pages) {
@@ -1751,6 +2043,7 @@
    * @returns {Promise<boolean>} whether pages were added
    */
   async function addPages(app, { pageInfos, copyLevels }) {
+    logAction("Add pages", "from files or copies");
     let added = false;
     if (!busy && app.pdfDocument) {
       busy = true;
@@ -1831,20 +2124,21 @@
       if (!changed) throw new Error("No changed document");
     } catch (error) {
       console.error("Couldn't change the document:", error);
-      await window.pdflion.pageDialog("failed");
+      await pageDialog("failed");
       return false;
     }
     try {
       await reopen(app, changed, { page, url, filename, selection });
       const { numPages } = app.pdfDocument;
       if (numPages < minPages) throw new Error(`The changed document has ${numPages} pages`);
+      logAction("Page change", `done, ${numPages} pages`);
       return true;
     } catch (error) {
       // Back to the bytes it had, which hold every change made so far.
       console.error("Couldn't open the changed document:", error);
       const restored = { page: pageBefore, url, filename, edited: wasEdited, selection };
       await reopen(app, bytes, restored).catch(() => {});
-      await window.pdflion.pageDialog("failed");
+      await pageDialog("failed");
       return false;
     } finally {
       // Either way, the document shown is now that new file, which Save asks about.
@@ -1960,11 +2254,11 @@
     const { info } = await app.pdfDocument.getMetadata();
     const reason = lockReason(app.pdfDocument, info);
     if (reason) {
-      await window.pdflion.pageDialog(reason);
+      await pageDialog(reason);
       return false;
     }
     if (info.IsSignaturesPresent && !signedChangesAllowed) {
-      if (!(await window.pdflion.pageDialog("signed"))) return false;
+      if (!(await pageDialog("signed"))) return false;
       signedChangesAllowed = true;
     }
     return !autosaves || !rewrite || askToDrop(rewrite === "several");
@@ -2443,6 +2737,14 @@
       container.append(
         createElement("div", { className: "horizontalToolbarSeparator" }),
         item("pdflionSecondaryAbout", t("aboutPdflion"), () => window.pdflion.showAbout()),
+      );
+    }
+    // Where no native menu has Help > Action Log.
+    if (typeof window.pdflion.showActionLog === "function") {
+      container.append(
+        item("pdflionSecondaryActionLog", t("actionLog"), async () =>
+          window.pdflion.showActionLog(await actionReport(app)),
+        ),
       );
     }
   }
@@ -2931,6 +3233,7 @@
     showEditedFavourite(null);
     showErasing(true);
     updateFavouritesPressed(app);
+    logTool(app);
     if (app.pdfViewer.annotationEditorMode === EDITOR_INK) {
       commitDrawing(ui);
       hidePencil();
@@ -2954,6 +3257,7 @@
     if (editedFavourite?.tool === "eraser") showEditedFavourite(null);
     showErasing(false);
     updateFavouritesPressed(app);
+    logTool(app);
     if (mode === EDITOR_NONE) {
       app.eventBus.dispatch("switchannotationeditormode", { source: null, mode: EDITOR_NONE });
     } else if (mode === EDITOR_INK) {
@@ -3614,6 +3918,7 @@
     showEditedFavourite(null);
     showAreaTool();
     updateFavouritesPressed(app);
+    logTool(app);
     if (app.pdfViewer.annotationEditorMode === EDITOR_INK) {
       commitDrawing(ui);
       hidePencil();
@@ -3640,6 +3945,7 @@
     areaTool = null;
     showAreaTool();
     updateFavouritesPressed(app);
+    logTool(app);
     if (mode === EDITOR_NONE) {
       app.eventBus.dispatch("switchannotationeditormode", { source: null, mode: EDITOR_NONE });
     } else if (mode === EDITOR_INK) {
@@ -4044,13 +4350,14 @@
     }
     copying.then(
       () => {
+        logAction("Screenshot", "copied");
         flashMarquee();
         announce(t("screenshotCopied"));
       },
       (error) => {
         console.error("Couldn't copy the screenshot:", error);
         if (marquee) marquee.hidden = true;
-        window.pdflion.pageDialog("screenshot-failed");
+        pageDialog("screenshot-failed");
       },
     );
   }
@@ -4629,6 +4936,10 @@
    * Safari sends too. Nor does a palm start pdf.js's pinch then, which would
    * end the stroke, nor does the pen's own touch with a palm already down.
    *
+   * Safari's pen touches on a page, by their `touchType`, have their default
+   * prevented from the start while one of those tools is on, or Safari would
+   * pan with the pen, as it does with fingers, and cancel the stroke.
+   *
    * It also keeps a pen from losing pdf.js's drawing: see followLostLifts().
    *
    * @param {any} app
@@ -4664,8 +4975,14 @@
         );
         const tool = app.pdfViewer?.annotationEditorMode;
         if (penDown !== null || (stylus && PEN_TOOLS.has(tool))) event.stopPropagation();
+        // The pages' touch-action lets fingers scroll, and the pen's own touch
+        // would too: Safari pans with it wherever the pages can scroll its way,
+        // and cancels its pointer after the stroke's first point. Cancelling
+        // its touchmoves comes too late for that, its touchstart doesn't.
+        const onPage = /** @type {any} */ (event.target)?.closest?.(PAGE);
+        if (stylus && onPage && PEN_TOOLS.has(tool) && event.cancelable) event.preventDefault();
       },
-      true,
+      { capture: true, passive: false },
     );
     window.addEventListener(
       "touchmove",

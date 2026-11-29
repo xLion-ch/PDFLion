@@ -290,3 +290,26 @@ test("Share in the ⋮ menu shares the document as the tab has it", async ({ pag
     { name: PAPER, type: "application/pdf" },
   ]);
 });
+
+test("Action Log… in the ⋮ menu shows the document's last actions, and copies them", async ({ page }) => {
+  const viewer = await openDocument(page);
+  await page.evaluate(() => {
+    window.copied = [];
+    Clipboard.prototype.writeText = async (text) => {
+      window.copied.push(text);
+    };
+  });
+  await viewer.locator("#secondaryToolbarToggleButton").click();
+  await viewer.locator("#pdflionSecondaryActionLog").click();
+  const dialog = page.locator("dialog.dialog");
+  await expect(dialog.locator(".message")).toHaveText(`The last actions in the document “${PAPER}”`);
+  const log = dialog.locator("pre.detail.log");
+  await expect(log).toContainText(/^PDFLion \S+ \(web app\), pdf\.js \S+\nBrowser: /);
+  await expect(log).toContainText("Opened: 14 pages");
+  await dialog.getByRole("button", { name: "Copy" }).click();
+  await expect(dialog).toBeHidden();
+  const copied = await page.evaluate(() => window.copied);
+  expect(copied).toHaveLength(1);
+  expect(copied[0]).toContain("Last ");
+  expect(copied[0]).not.toContain(PAPER);
+});
