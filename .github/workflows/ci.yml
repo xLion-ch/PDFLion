@@ -224,11 +224,12 @@ jobs:
   # were split: it passes only once both shards have. GitHub gives a matrix
   # one result for all its jobs, so it fails when windows or linux does too.
   # It runs whatever they did, since a skipped required check would count as
-  # passed.
+  # passed, except in a push's run that was cancelled: the pull request's run
+  # of the same commit cancels it, and checks it instead.
   mac:
     name: mac
     needs: build
-    if: always()
+    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -392,11 +393,11 @@ jobs:
   # The check the ruleset on main requires, and the release waits for: it
   # passes only once the web app was built and every shard of its tests
   # passed. It runs whatever they did, since a skipped required check would
-  # count as passed.
+  # count as passed, except in a push's run that was cancelled, like mac.
   web:
     name: web
     needs: [web-build, web-tests]
-    if: always()
+    if: ${{ github.event_name == 'pull_request' || !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
