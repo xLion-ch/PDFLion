@@ -17,7 +17,7 @@ function loadGeometry() {
   return page.PDFLionGeometry;
 }
 
-const { isStraight, resample, distanceToPolyline, hitsStroke, hitsBox, cutStroke } =
+const { isStraight, recognizeShape, resample, distanceToPolyline, hitsStroke, hitsBox, cutStroke } =
   loadGeometry();
 
 /**
@@ -285,5 +285,79 @@ describe("isStraight", () => {
 
   it("leaves out a stroke that overshoots its end and comes back", () => {
     assert.equal(isStraight([...line(0, 0, 300, 0, 30), ...line(300, 0, 200, 0, 10)], limits), false);
+  });
+});
+
+describe("recognizeShape", () => {
+  const limits = { shortest: 24 };
+  /** A wobble, the same every run. */
+  let seed = 1;
+  const wobble = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
+
+  /**
+   * @param {number[][]} corners
+   * @param {number} noise
+   * @returns {number[]} a stroke along the corners, wobbling
+   */
+  const around = (corners, noise) =>
+    corners.slice(1).flatMap((to, i) =>
+      line(corners[i][0], corners[i][1], to[0], to[1], 25)
+        .slice(i ? 2 : 0)
+        .map((value) => value + noise * wobble()),
+    );
+
+  /**
+   * @returns {number[]} a stroke along an ellipse, turned by `tilt`, from
+   *   `start` round `turns` times
+   */
+  const oval = (/** @type {number} */ rx, /** @type {number} */ ry, { noise = 0.03, turns = 1, start = 0, tilt = 0 } = {}) =>
+    Array.from({ length: 81 }, (_, i) => {
+      const angle = start + (2 * Math.PI * turns * i) / 80;
+      const r = 1 + noise * wobble();
+      const [u, v] = [rx * r * Math.cos(angle), ry * r * Math.sin(angle)];
+      return [100 + u * Math.cos(tilt) - v * Math.sin(tilt), 100 + u * Math.sin(tilt) + v * Math.cos(tilt)];
+    }).flat();
+
+  /** @param {number[]} points */
+  const kind = (points) => recognizeShape(points, limits)?.kind ?? null;
+
+  it("takes rectangles, turned or not, from any point of a side, and makes a near-upright one upright", () => {
+    assert.equal(kind(around([[0, 0], [200, 0], [200, 200], [0, 200], [0, 5]], 4)), "rectangle");
+    assert.equal(kind(around([[100, 0], [300, 0], [300, 120], [0, 120], [0, 0], [95, 2]], 4)), "rectangle");
+    assert.equal(kind(around([[0, 0], [173, 100], [123, 187], [-50, 87], [2, 3]], 3)), "rectangle");
+    const square = recognizeShape(around([[0, 0], [200, 4], [198, 200], [2, 198], [0, 5]], 3), limits);
+    assert.equal(square?.points.length, 10);
+    const points = [...(square?.points ?? [])];
+    // Upright: two xs and two ys.
+    assert.equal(new Set(points.filter((_, i) => i % 2 === 0).map(Math.round)).size, 2);
+    assert.equal(new Set(points.filter((_, i) => i % 2 === 1).map(Math.round)).size, 2);
+  });
+
+  it("takes triangles, closed through their first corner", () => {
+    const triangle = recognizeShape(around([[0, 200], [100, 0], [200, 200], [5, 198]], 4), limits);
+    assert.equal(triangle?.kind, "triangle");
+    assert.equal(triangle?.points.length, 8);
+    assert.deepEqual([...(triangle?.points ?? [])].slice(0, 2), [...(triangle?.points ?? [])].slice(-2));
+  });
+
+  it("takes circles and ellipses, turned or not, and makes a nearly round one a circle", () => {
+    assert.equal(kind(oval(100, 100)), "circle");
+    assert.equal(kind(oval(95, 100, { noise: 0.06, turns: 1.05, start: 1 })), "circle");
+    assert.equal(kind(oval(20, 20)), "circle");
+    assert.equal(kind(oval(150, 70)), "ellipse");
+    assert.equal(kind(oval(150, 70, { tilt: 0.6 })), "ellipse");
+  });
+
+  it("leaves out open strokes, strokes going round twice, scribbles, other polygons and small shapes", () => {
+    assert.equal(kind(oval(100, 100, { turns: 0.6 })), null);
+    assert.equal(kind(oval(100, 100, { turns: 2 })), null);
+    assert.equal(
+      kind(Array.from({ length: 80 }, (_, i) => [100 + 80 * Math.sin(i * 0.9), 100 + 80 * Math.cos(i * 0.37)]).flat()),
+      null,
+    );
+    assert.equal(kind(around([[100, 0], [195, 69], [159, 181], [41, 181], [5, 69], [98, 3]], 2)), null);
+    assert.equal(kind(around([[150, 0], [300, 60], [150, 120], [0, 60], [148, 3]], 2)), null);
+    assert.equal(kind(around([[0, 0], [50, 100], [100, 0], [150, 100], [200, 0], [100, -50], [3, 2]], 2)), null);
+    assert.equal(kind(oval(8, 8, { noise: 0 })), null);
   });
 });

@@ -156,6 +156,53 @@ test("the page's own menu deletes what the select tool has selected, and Esc clo
   await expect.poll(async () => (await editors(frame)).length).toBe(0);
 });
 
+test("the page's own menu copies a drawing, and its Paste puts it there, though the clipboard shows none of it", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [{ middle }] = await editors(frame);
+  await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
+  const menu = frame.locator("#pdflionPageMenu");
+  await menu.getByRole("menuitem", { name: "Copy" }).click();
+  await expect(menu).toBeHidden();
+
+  // The web's clipboard shows pages nothing of pdf.js's own type.
+  /** @param {Record<string, string>} contents */
+  const clipboardWith = (contents) =>
+    frame.evaluate((contents) => {
+      const entries = Object.entries(contents).map(([type, text]) => [
+        type,
+        new Blob([text], { type }),
+      ]);
+      const items = entries.length ? [new ClipboardItem(Object.fromEntries(entries))] : [];
+      Clipboard.prototype.read = async () => items;
+    }, contents);
+  await clipboardWith({});
+  const at = [middle[0], middle[1] + 150];
+  await page.mouse.click(...(await inPage(frame, at)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(2);
+  const pasted = (await editors(frame))[1];
+  expect(pasted.type).toBe("ink");
+  expect(pasted.selected).toBe(true);
+  expect(Math.abs(pasted.middle[1] - at[1])).toBeLessThan(3);
+
+  // Text copied since pastes nothing, nor the drawing from before.
+  await clipboardWith({ "text/plain": "Copied elsewhere" });
+  await page.mouse.click(...(await inPage(frame, [middle[0], middle[1] + 250])), {
+    button: "right",
+  });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect(menu).toBeHidden();
+  await frame.waitForTimeout(500);
+  expect(await editors(frame)).toHaveLength(2);
+});
+
 /**
  * @param {Frame} frame
  * @param {number[]} point in the frame
@@ -167,6 +214,44 @@ async function inPage(frame, [x, y]) {
   if (!box) throw new Error("No frame");
   return [box.x + x, box.y + y];
 }
+
+test("the page menu's Paste waits for pdf.js's Stamp mode, not for its next switch of tools", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await clipboardWithImage(frame);
+  // A switch of tools that ends meanwhile, and Stamp mode later, as a switch
+  // from none comes once the pages in view have rendered again.
+  await frame.evaluate(() => {
+    // On its prototype, since pdf.js seals the event bus.
+    const { eventBus } = PDFViewerApplication;
+    const prototype = Object.getPrototypeOf(eventBus);
+    const original = prototype.dispatch;
+    const dispatch = (/** @type {string} */ name, /** @type {any} */ data) =>
+      original.call(eventBus, name, data);
+    prototype.dispatch = function (/** @type {string} */ name, /** @type {any} */ data) {
+      if (this !== eventBus) return original.call(this, name, data);
+      if (name === "switchannotationeditormode" && data.mode === 13) {
+        /** @type {any} */ (window).delayed = true;
+        dispatch("annotationeditormodechanged", { source: null, mode: 0 });
+        setTimeout(() => dispatch(name, data), 300);
+      } else {
+        dispatch(name, data);
+      }
+    };
+  });
+  const finger = { pointerType: /** @type {const} */ ("touch"), pointerId: 25 };
+  await dispatch(frame, FIRST_PAGE, [
+    { ...finger, type: "pointerdown", at: [0.5, 0.03] },
+    { ...finger, type: "pointerup", at: [0.5, 0.03], wait: 700 },
+  ]);
+  await frame.locator("#pdflionPageMenu").getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).map(({ type }) => type)).toEqual(["stamp"]);
+  expect(await frame.evaluate(() => /** @type {any} */ (window).delayed)).toBe(true);
+  await expect(frame.locator("#pdflionEditorSelectButton")).toHaveAttribute("aria-pressed", "true");
+});
 
 test("with no tool on, a long press beside the text opens the page's menu, selecting nothing", async ({
   page,

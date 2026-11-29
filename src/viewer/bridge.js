@@ -163,6 +163,15 @@
   const EDITOR_STAMP = 13;
 
   /**
+   * How long, in ms, a paste waits for pdf.js to switch tools, which waits
+   * for the pages in view to render again when it starts from none.
+   */
+  const MODE_WAIT = 5000;
+
+  /** Where the origin's storage keeps what pdf.js last copied of the editors. */
+  const COPIED_EDITORS_KEY = "pdflion.copiedEditors";
+
+  /**
    * The editors the select tool takes, by their `editorType`: Pencil's
    * drawings, highlights, text boxes and images. Not signatures, which are
    * drawings too.
@@ -189,6 +198,13 @@
 
   /** How near a press must come to a line's end to move it, in CSS pixels. */
   const LINE_END_RADIUS = 16;
+
+  /**
+   * A stroke held still that isn't straight becomes a triangle, a rectangle,
+   * a circle or an ellipse, if it's drawn as one (recognizeShape() in
+   * geometry.js), at least this many CSS pixels across.
+   */
+  const SHAPE_LIMITS = { shortest: 24 };
 
   /**
    * A screenshot's pixels for each CSS pixel, at least, as on a Retina
@@ -581,13 +597,16 @@
 
   /**
    * @typedef {object} HeldStroke a stroke of Pencil's being drawn, followed
-   *   to tell whether it's held still at its end, and straight
+   *   to tell whether it's held still at its end, and straight or a shape
    * @property {number} pointerId
    * @property {HTMLElement} page
    * @property {number[]} points where the pointer went, in the window
    * @property {number[]} anchor where it's held, in the window
    * @property {ReturnType<typeof setTimeout> | null} timer
-   * @property {boolean} straight whether it has become a line
+   * @property {boolean} straight whether it has become a line or a shape
+   * @property {{ kind: string, points: Float32Array, scaled: number[] } | null} shape
+   *   the shape it has become, as recognizeShape() in geometry.js found it,
+   *   in the window, and as moving on since scales it
    * @property {boolean} lifted whether its pointer has lifted, after which
    *   Pencil's drawing of it ends a task later
    * @property {Set<Element>} drawn the page's drawings before it started
@@ -747,6 +766,9 @@
    */
   let penOnly = false;
   let penOnlyChosen = false;
+
+  /** @type {string | null} what pdf.js last copied of the editors: see followEditorCopies() */
+  let copiedEditors = null;
 
   /** @type {HTMLButtonElement | null} pen-only drawing's item in the ⋮ menu */
   let penOnlyItem = null;
@@ -1842,6 +1864,7 @@
       anchor: [down.clientX, down.clientY],
       timer: null,
       straight: false,
+      shape: null,
       lifted: false,
       drawn: new Set(page.querySelectorAll(".canvasWrapper svg.draw")),
     };
@@ -1859,7 +1882,9 @@
       held.points.push(clientX, clientY);
     }
     const [x, y] = [move.clientX, move.clientY];
-    if (held.straight) {
+    if (held.shape) {
+      scaleHeldShape(held, [x, y]);
+    } else if (held.straight) {
       showHeldLine(held, [x, y]);
     } else if (Math.hypot(x - held.anchor[0], y - held.anchor[1]) > LINE_HOLD_SLOP) {
       held.anchor = [x, y];
@@ -1880,15 +1905,21 @@
       held.timer = null;
       if (heldStroke !== held || !isDrawing()) return;
       const { points, anchor } = held;
-      const straight = window.PDFLionGeometry.isStraight([...points, ...anchor], LINE_LIMITS);
-      if (!straight || app.pdfViewer.annotationEditorMode !== EDITOR_INK) return;
+      if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) return;
+      const geometry = window.PDFLionGeometry;
+      const stroke = [...points, ...anchor];
+      const straight = geometry.isStraight(stroke, LINE_LIMITS);
+      const shape = straight ? null : geometry.recognizeShape(stroke, SHAPE_LIMITS);
+      if (!straight && !shape) return;
       held.straight = true;
+      if (shape) held.shape = { ...shape, scaled: [...shape.points] };
       // pdf.js's own stroke goes on below, unseen, until the lift.
       for (const svg of held.page.querySelectorAll(".canvasWrapper svg.draw")) {
         if (!held.drawn.has(svg)) svg.classList.add("pdflionStraightened");
       }
-      showHeldLine(held, anchor);
-      logAction("Tool", "line");
+      if (held.shape) showHeldShape(held);
+      else showHeldLine(held, anchor);
+      logAction("Tool", shape?.kind ?? "line");
     }, LINE_HOLD_TIME);
   }
 
@@ -1918,24 +1949,79 @@
     const layer = held.page.querySelector(".annotationEditorLayer");
     const overlay = layer && overlayIn(layer);
     if (!layer || !overlay) return;
+    showPreview(held, layer, overlay, [held.points[0], held.points[1], to[0], to[1]]);
+  }
+
+  /**
+   * Shows a held stroke as the shape it becomes, as moving on has scaled it.
+   *
+   * @param {HeldStroke} held
+   */
+  function showHeldShape(held) {
+    const layer = held.page.querySelector(".annotationEditorLayer");
+    const overlay = layer && overlayIn(layer);
+    if (!layer || !overlay || !held.shape) return;
+    showPreview(held, layer, overlay, held.shape.scaled);
+  }
+
+  /**
+   * @param {HeldStroke} held
+   * @param {Element} layer the page's editing layer
+   * @param {NonNullable<typeof lineOverlay>} overlay
+   * @param {ArrayLike<number>} points in the window
+   */
+  function showPreview(held, layer, overlay, points) {
     const { preview } = overlay;
     const drawing = held.page.querySelector(".canvasWrapper svg.pdflionStraightened");
-    const line = /** @type {SVGLineElement} */ (preview.querySelector("line"));
+    const line = /** @type {SVGPolylineElement} */ (preview.querySelector("polyline"));
     for (const name of ["stroke", "stroke-width", "stroke-opacity"]) {
       const value = drawing?.getAttribute(name);
       if (value) line.setAttribute(name, value);
     }
     const box = layer.getBoundingClientRect();
-    const at = (/** @type {number} */ x, /** @type {number} */ y) => [
-      ((x - box.left) / box.width) * 10000,
-      ((y - box.top) / box.height) * 10000,
-    ];
-    const [x1, y1] = at(held.points[0], held.points[1]);
-    const [x2, y2] = at(to[0], to[1]);
-    Object.entries({ x1, y1, x2, y2 }).forEach(([name, value]) =>
-      line.setAttribute(name, String(value)),
-    );
+    const shown = [];
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      const x = ((points[i] - box.left) / box.width) * 10000;
+      const y = ((points[i + 1] - box.top) / box.height) * 10000;
+      shown.push(`${x},${y}`);
+    }
+    line.setAttribute("points", shown.join(" "));
     preview.hidden = false;
+  }
+
+  /**
+   * Scales a held shape about its middle as the pointer moves on, by how much
+   * further from the middle it is than where it was held.
+   *
+   * @param {HeldStroke} held
+   * @param {number[]} to where the pointer is, in the window
+   */
+  function scaleHeldShape(held, [x, y]) {
+    const shape = held.shape;
+    if (!shape) return;
+    const { points } = shape;
+    const [x1, y1, x2, y2] = boxOfPoints(points);
+    const [cx, cy] = [(x1 + x2) / 2, (y1 + y2) / 2];
+    const from = Math.hypot(held.anchor[0] - cx, held.anchor[1] - cy);
+    const factor = from > 0 ? Math.hypot(x - cx, y - cy) / from : 1;
+    shape.scaled = [...points].map((value, i) =>
+      i % 2 ? cy + (value - cy) * factor : cx + (value - cx) * factor,
+    );
+    showHeldShape(held);
+  }
+
+  /**
+   * @param {ArrayLike<number>} points x, y pairs
+   * @returns {number[]} x1, y1, x2, y2 of the box around them
+   */
+  function boxOfPoints(points) {
+    const xs = [];
+    const ys = [];
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      xs.push(points[i]);
+      ys.push(points[i + 1]);
+    }
+    return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   }
 
   /**
@@ -1972,12 +2058,13 @@
       for (const editor of made) editor.parent?.addUndoableEditor(editor);
       return;
     }
-    // Where the pointer went, since pdf.js leaves out points near the last.
+    // Where the pointer went, since pdf.js leaves out points near the last,
+    // or the shape, as moving on scaled it.
     const { points } = held;
-    const ends = [
-      ...pdfPointIn(view, points[0], points[1]),
-      ...pdfPointIn(view, points.at(-2) ?? 0, points.at(-1) ?? 0),
-    ];
+    const shown = held.shape?.scaled ?? [points[0], points[1], points.at(-2) ?? 0, points.at(-1) ?? 0];
+    /** @type {number[]} */
+    const ends = [];
+    for (let i = 0; i + 1 < shown.length; i += 2) ends.push(...pdfPointIn(view, shown[i], shown[i + 1]));
     afterLines(async () => {
       const line = await buildLine(ui, stroke, data, ends);
       if (!line) {
@@ -1990,9 +2077,9 @@
         undo: () => line.remove(),
         mustExec: false,
       });
-      if (app.pdfViewer.annotationEditorMode === EDITOR_INK && !erasing && !areaTool) {
-        pencilLine = line;
-      }
+      // A shape has no ends to drag.
+      const pencil = app.pdfViewer.annotationEditorMode === EDITOR_INK && !erasing && !areaTool;
+      if (pencil && !held.shape) pencilLine = line;
       scheduleLineEnds();
     });
   }
@@ -2014,14 +2101,15 @@
   }
 
   /**
-   * Builds a drawing of a straight line, through the layer's deserialize(),
-   * as the eraser builds the pieces of a cut drawing, and adds it to its page
-   * with no step to undo.
+   * Builds a drawing of a straight line or a shape's outline, through the
+   * layer's deserialize(), as the eraser builds the pieces of a cut drawing,
+   * and adds it to its page with no step to undo.
    *
    * @param {any} ui
    * @param {any} like the editor whose page and look it has
    * @param {any} data its serialize(true)
-   * @param {number[]} ends x1, y1, x2, y2 in PDF coordinates
+   * @param {number[]} ends x1, y1, x2, y2 in PDF coordinates, or a shape's
+   *   points
    * @returns {Promise<any>} the line's editor, or null
    */
   async function buildLine(ui, like, data, ends) {
@@ -2131,9 +2219,11 @@
       const svg = document.createElementNS(svgNS, "svg");
       svg.setAttribute("viewBox", "0 0 10000 10000");
       svg.setAttribute("preserveAspectRatio", "none");
-      const line = document.createElementNS(svgNS, "line");
+      const line = document.createElementNS(svgNS, "polyline");
       line.setAttribute("vector-effect", "non-scaling-stroke");
       line.setAttribute("stroke-linecap", "round");
+      line.setAttribute("stroke-linejoin", "round");
+      line.setAttribute("fill", "none");
       svg.append(line);
       const preview = createElement("div", { id: "pdflionLinePreview", ariaHidden: "true", hidden: true }, svg);
       const ends = [0, 1].map(() =>
@@ -2995,6 +3085,31 @@
    * @param {string} name
    * @returns {Promise<void>} settles when pdf.js next dispatches `name`
    */
+  /**
+   * @param {any} app
+   * @param {number} mode an `AnnotationEditorType`
+   * @returns {Promise<void>} once pdf.js has switched to the mode, rather than
+   *   at the next switch, which may be to another, or after MODE_WAIT
+   */
+  function modeChanged(app, mode) {
+    return new Promise((resolve) => {
+      const listening = new AbortController();
+      const done = () => {
+        listening.abort();
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, MODE_WAIT);
+      app.eventBus.on(
+        "annotationeditormodechanged",
+        (/** @type {{ mode: number }} */ event) => {
+          if (event.mode === mode) done();
+        },
+        { signal: listening.signal },
+      );
+    });
+  }
+
   function nextEvent(eventBus, name) {
     return new Promise((resolve) => eventBus.on(name, () => resolve(), { once: true }));
   }
@@ -5197,6 +5312,8 @@
     container.addEventListener("contextmenu", (event) => openPageMenu(app, event));
     addLongPress(container, undefined, (down) => longPressOpensMenu(app, down));
     window.addEventListener("paste", (event) => pasteAtPlace(app, event), true);
+    // The host's menu pastes through paste events, which have pdf.js's type.
+    if (typeof window.pdflion.showPageMenu !== "function") followEditorCopies();
   }
 
   /**
@@ -5363,10 +5480,46 @@
   }
 
   /**
-   * Pastes an image from the clipboard at a place, for the page's own menu:
-   * it reads the clipboard during the tap on Paste, as Safari requires,
-   * which may ask first. The clipboard shows web pages images and text
-   * only, so drawings pdf.js copied paste with ⌘V instead.
+   * Keeps what pdf.js copies or cuts of the editors, for the page's own
+   * menu, whose Paste reads the clipboard through navigator.clipboard,
+   * which shows web pages images and text only, never pdf.js's own type.
+   * It's kept for the other tabs too, which share the origin's storage, and
+   * forgotten when a copy here holds no editors.
+   */
+  function followEditorCopies() {
+    /** @param {ClipboardEvent} event */
+    const keep = (event) => {
+      const json = event.clipboardData?.getData(EDITORS_TYPE) || null;
+      try {
+        if (json) localStorage.setItem(COPIED_EDITORS_KEY, json);
+        else localStorage.removeItem(COPIED_EDITORS_KEY);
+      } catch {
+        // No storage, as in a private window: this tab still has them.
+      }
+      copiedEditors = json;
+    };
+    // After pdf.js's listeners on document.
+    for (const type of ["copy", "cut"]) {
+      window.addEventListener(type, /** @type {EventListener} */ (keep));
+    }
+  }
+
+  /** @returns {string | null} what pdf.js last copied of the editors, here or in another tab */
+  function lastCopiedEditors() {
+    try {
+      return localStorage.getItem(COPIED_EDITORS_KEY) ?? copiedEditors;
+    } catch {
+      return copiedEditors;
+    }
+  }
+
+  /**
+   * Pastes from the clipboard at a place, for the page's own menu: it reads
+   * the clipboard during the tap on Paste, as Safari requires, which may ask
+   * first. An image there pastes as an image. With no image or text, which
+   * is all the clipboard shows of pdf.js's copies, or if Safari won't read
+   * it, the drawings, text boxes and images pdf.js copied last paste
+   * (followEditorCopies()).
    *
    * @param {any} app
    * @param {Place} place
@@ -5388,6 +5541,16 @@
           await insertImageAt(app, place, new File([blob], "image", { type }));
           return;
         }
+        // Text copied since, in PDFLion or elsewhere, which pastes nowhere here.
+        const text = items.some((item) => item.types.some((name) => name.startsWith("text/")));
+        const editors = text ? null : lastCopiedEditors();
+        if (editors) await pasteEditorsAt(app, place, editors);
+      }, async (error) => {
+        console.warn("Couldn't read the clipboard:", error);
+        // As when Safari shows nothing of the clipboard, holding pdf.js's
+        // copy alone. Paste was chosen, and the copy is PDFLion's own.
+        const editors = lastCopiedEditors();
+        if (editors) await pasteEditorsAt(app, place, editors);
       })
       .catch((error) => console.warn("Couldn't paste:", error));
   }
@@ -5534,18 +5697,26 @@
     const mode = app.pdfViewer.annotationEditorMode;
     if (!ui || mode === EDITOR_DISABLE) return;
     if (mode !== EDITOR_STAMP) {
-      const changed = nextEvent(app.eventBus, "annotationeditormodechanged");
+      const changed = modeChanged(app, EDITOR_STAMP);
       app.eventBus.dispatch("switchannotationeditormode", { source: null, mode: EDITOR_STAMP });
       await changed;
     }
-    const layer = ui.getLayer(place.pageIndex);
-    if (!layer?.div) return;
-    const [offsetX, offsetY] = layerPoint(layer.div, place);
-    const editor = layer.createAndAddNewEditor({ offsetX, offsetY }, true, { bitmapFile: file });
-    if (!editor) return;
-    const selecting = nextEvent(app.eventBus, "annotationeditormodechanged");
+    // pdf.js makes an editor of its tool's kind, so in Stamp mode alone.
+    const inStamp = ui.getMode() === EDITOR_STAMP;
+    const layer = inStamp ? ui.getLayer(place.pageIndex) : null;
+    const [offsetX, offsetY] = layer?.div ? layerPoint(layer.div, place) : [0, 0];
+    const editor = layer?.div
+      ? layer.createAndAddNewEditor({ offsetX, offsetY }, true, { bitmapFile: file })
+      : null;
+    if (!editor) {
+      const why = !inStamp ? `mode ${ui.getMode()}` : !layer ? "no layer" : "no editor";
+      logAction("Image not added", `page ${place.pageIndex + 1}, ${why}`);
+    }
+    // Stamp mode has no button, so the select tool follows, even without it.
+    const selecting = app.pdfViewer.annotationEditorMode === EDITOR_INK ? null : modeChanged(app, EDITOR_INK);
     startAreaTool(app, "select");
     await selecting;
+    if (!editor) return;
     // It loads in the background, and pdf.js selects it as it shows, which
     // in the select tool keeps it selected (followAreaTools()).
     if (areaTool === "select" && !editor.isSelected) {
@@ -5595,7 +5766,7 @@
       const changed =
         app.pdfViewer.annotationEditorMode === EDITOR_INK
           ? null
-          : nextEvent(app.eventBus, "annotationeditormodechanged");
+          : modeChanged(app, EDITOR_INK);
       startAreaTool(app, "select");
       await changed;
     }
