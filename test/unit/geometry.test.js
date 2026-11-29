@@ -17,7 +17,8 @@ function loadGeometry() {
   return page.PDFLionGeometry;
 }
 
-const { resample, distanceToPolyline, hitsStroke, hitsBox, cutStroke } = loadGeometry();
+const { isStraight, resample, distanceToPolyline, hitsStroke, hitsBox, cutStroke } =
+  loadGeometry();
 
 /**
  * @param {number} x0
@@ -251,5 +252,38 @@ describe("hitsBox", () => {
   it("takes a dot in the box, and leaves one outside", () => {
     assert.equal(hitsBox([150, 150], box, 0), true);
     assert.equal(hitsBox([250, 150], box, 0), false);
+  });
+});
+
+describe("isStraight", () => {
+  const limits = { shortest: 24, slop: 6, share: 0.08, step: 3 };
+
+  it("takes a line drawn by hand, with a wobble and a pen held still at its end", () => {
+    const wobbly = line(0, 0, 200, 0, 40).map((value, i) => (i % 2 ? value + ((i % 8) - 4) : value));
+    const held = Array.from({ length: 60 }, (_, i) => [200 + (i % 3), (i % 2) * 2]).flat();
+    assert.equal(isStraight([...wobbly, ...held], limits), true);
+  });
+
+  it("takes a slanted line", () => {
+    assert.equal(isStraight(line(10, 10, 110, 210, 30), limits), true);
+  });
+
+  it("leaves out a curve, a corner, a zigzag back and forth, and a short stroke", () => {
+    const arc = Array.from({ length: 41 }, (_, i) => {
+      const angle = (Math.PI * i) / 40;
+      return [100 - 100 * Math.cos(angle), 100 * Math.sin(angle) * 0.5];
+    }).flat();
+    assert.equal(isStraight(arc, limits), false);
+    assert.equal(isStraight([...line(0, 0, 100, 0, 10), ...line(100, 0, 100, 100, 10)], limits), false);
+    assert.equal(
+      isStraight([...line(0, 0, 200, 0, 10), ...line(200, 0, 50, 0, 10), ...line(50, 0, 220, 0, 10)], limits),
+      false,
+    );
+    assert.equal(isStraight(line(0, 0, 20, 0, 5), limits), false);
+    assert.equal(isStraight([5, 5], limits), false);
+  });
+
+  it("leaves out a stroke that overshoots its end and comes back", () => {
+    assert.equal(isStraight([...line(0, 0, 300, 0, 30), ...line(300, 0, 200, 0, 10)], limits), false);
   });
 });

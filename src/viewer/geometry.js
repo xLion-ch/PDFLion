@@ -1,7 +1,8 @@
 /**
- * Geometry for the eraser, and for the select tool's rectangle. A stroke is
- * a flat list of x, y pairs in PDF coordinates, as pdf.js's ink editors give
- * them (`serialize(true).paths.points`), and the eraser is a circle.
+ * Geometry for the eraser, the select tool's rectangle, and Pencil's straight
+ * lines. A stroke is a flat list of x, y pairs in PDF coordinates, as pdf.js's
+ * ink editors give them (`serialize(true).paths.points`), and the eraser is a
+ * circle.
  *
  * protocol.js injects this classic script into viewer.html before bridge.js,
  * which finds it as `window.PDFLionGeometry`. It touches nothing in pdf.js.
@@ -273,7 +274,48 @@
     return Float32Array.from({ length: 2 * count }, (_, i) => points[i]);
   }
 
+  /**
+   * Whether a stroke drawn by hand is likely meant as a straight line, from
+   * its first point to its last: long enough, never further from that line
+   * than a share of its length, and never doubling back. Points closer than
+   * `step`, or half that reach, to the last one kept are left out, so that a
+   * hand's wobble and a pen held still at the end, which jitters, don't
+   * count as going back and forth.
+   *
+   * @param {Points} points in any units, such as the window's pixels
+   * @param {{ shortest: number, slop: number, share: number, step: number }} limits
+   *   the shortest line, how far from it a point may always be, how far as a
+   *   share of its length, and the step
+   * @returns {boolean}
+   */
+  function isStraight(points, { shortest, slop, share, step }) {
+    const count = pointCount(points);
+    if (count < 2) return false;
+    const [ax, ay] = [points[0], points[1]];
+    const [bx, by] = [points[2 * count - 2], points[2 * count - 1]];
+    const length = Math.hypot(bx - ax, by - ay);
+    if (length < shortest) return false;
+    const reach = Math.max(slop, share * length);
+    const [ux, uy] = [(bx - ax) / length, (by - ay) / length];
+    let [lastX, lastY] = [ax, ay];
+    const least = Math.max(step, reach / 2);
+    let travelled = 0;
+    for (let i = 1; i < count; i++) {
+      const [x, y] = [points[2 * i], points[2 * i + 1]];
+      const along = (x - ax) * ux + (y - ay) * uy;
+      const across = Math.abs((x - ax) * uy - (y - ay) * ux);
+      if (across > reach || along < -reach || along > length + reach) return false;
+      const moved = Math.hypot(x - lastX, y - lastY);
+      if (moved < least && i < count - 1) continue;
+      travelled += moved;
+      [lastX, lastY] = [x, y];
+    }
+    // A wobble along the line adds a little, doubling back adds its length.
+    return travelled <= length + 2 * reach;
+  }
+
   window.PDFLionGeometry = Object.freeze({
+    isStraight,
     resample,
     distanceToPolyline,
     hitsStroke,
