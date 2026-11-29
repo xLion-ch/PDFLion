@@ -163,6 +163,12 @@
   const EDITOR_STAMP = 13;
 
   /**
+   * How long, in ms, a paste waits for pdf.js to switch tools, which waits
+   * for the pages in view to render again when it starts from none.
+   */
+  const MODE_WAIT = 5000;
+
+  /**
    * The editors the select tool takes, by their `editorType`: Pencil's
    * drawings, highlights, text boxes and images. Not signatures, which are
    * drawings too.
@@ -2995,6 +3001,31 @@
    * @param {string} name
    * @returns {Promise<void>} settles when pdf.js next dispatches `name`
    */
+  /**
+   * @param {any} app
+   * @param {number} mode an `AnnotationEditorType`
+   * @returns {Promise<void>} once pdf.js has switched to the mode, rather than
+   *   at the next switch, which may be to another, or after MODE_WAIT
+   */
+  function modeChanged(app, mode) {
+    return new Promise((resolve) => {
+      const listening = new AbortController();
+      const done = () => {
+        listening.abort();
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, MODE_WAIT);
+      app.eventBus.on(
+        "annotationeditormodechanged",
+        (/** @type {{ mode: number }} */ event) => {
+          if (event.mode === mode) done();
+        },
+        { signal: listening.signal },
+      );
+    });
+  }
+
   function nextEvent(eventBus, name) {
     return new Promise((resolve) => eventBus.on(name, () => resolve(), { once: true }));
   }
@@ -5534,18 +5565,26 @@
     const mode = app.pdfViewer.annotationEditorMode;
     if (!ui || mode === EDITOR_DISABLE) return;
     if (mode !== EDITOR_STAMP) {
-      const changed = nextEvent(app.eventBus, "annotationeditormodechanged");
+      const changed = modeChanged(app, EDITOR_STAMP);
       app.eventBus.dispatch("switchannotationeditormode", { source: null, mode: EDITOR_STAMP });
       await changed;
     }
-    const layer = ui.getLayer(place.pageIndex);
-    if (!layer?.div) return;
-    const [offsetX, offsetY] = layerPoint(layer.div, place);
-    const editor = layer.createAndAddNewEditor({ offsetX, offsetY }, true, { bitmapFile: file });
-    if (!editor) return;
-    const selecting = nextEvent(app.eventBus, "annotationeditormodechanged");
+    // pdf.js makes an editor of its tool's kind, so in Stamp mode alone.
+    const inStamp = ui.getMode() === EDITOR_STAMP;
+    const layer = inStamp ? ui.getLayer(place.pageIndex) : null;
+    const [offsetX, offsetY] = layer?.div ? layerPoint(layer.div, place) : [0, 0];
+    const editor = layer?.div
+      ? layer.createAndAddNewEditor({ offsetX, offsetY }, true, { bitmapFile: file })
+      : null;
+    if (!editor) {
+      const why = !inStamp ? `mode ${ui.getMode()}` : !layer ? "no layer" : "no editor";
+      logAction("Image not added", `page ${place.pageIndex + 1}, ${why}`);
+    }
+    // Stamp mode has no button, so the select tool follows, even without it.
+    const selecting = app.pdfViewer.annotationEditorMode === EDITOR_INK ? null : modeChanged(app, EDITOR_INK);
     startAreaTool(app, "select");
     await selecting;
+    if (!editor) return;
     // It loads in the background, and pdf.js selects it as it shows, which
     // in the select tool keeps it selected (followAreaTools()).
     if (areaTool === "select" && !editor.isSelected) {
@@ -5595,7 +5634,7 @@
       const changed =
         app.pdfViewer.annotationEditorMode === EDITOR_INK
           ? null
-          : nextEvent(app.eventBus, "annotationeditormodechanged");
+          : modeChanged(app, EDITOR_INK);
       startAreaTool(app, "select");
       await changed;
     }

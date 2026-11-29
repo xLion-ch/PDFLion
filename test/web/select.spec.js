@@ -168,6 +168,44 @@ async function inPage(frame, [x, y]) {
   return [box.x + x, box.y + y];
 }
 
+test("the page menu's Paste waits for pdf.js's Stamp mode, not for its next switch of tools", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await clipboardWithImage(frame);
+  // A switch of tools that ends meanwhile, and Stamp mode later, as a switch
+  // from none comes once the pages in view have rendered again.
+  await frame.evaluate(() => {
+    // On its prototype, since pdf.js seals the event bus.
+    const { eventBus } = PDFViewerApplication;
+    const prototype = Object.getPrototypeOf(eventBus);
+    const original = prototype.dispatch;
+    const dispatch = (/** @type {string} */ name, /** @type {any} */ data) =>
+      original.call(eventBus, name, data);
+    prototype.dispatch = function (/** @type {string} */ name, /** @type {any} */ data) {
+      if (this !== eventBus) return original.call(this, name, data);
+      if (name === "switchannotationeditormode" && data.mode === 13) {
+        /** @type {any} */ (window).delayed = true;
+        dispatch("annotationeditormodechanged", { source: null, mode: 0 });
+        setTimeout(() => dispatch(name, data), 300);
+      } else {
+        dispatch(name, data);
+      }
+    };
+  });
+  const finger = { pointerType: /** @type {const} */ ("touch"), pointerId: 25 };
+  await dispatch(frame, FIRST_PAGE, [
+    { ...finger, type: "pointerdown", at: [0.5, 0.03] },
+    { ...finger, type: "pointerup", at: [0.5, 0.03], wait: 700 },
+  ]);
+  await frame.locator("#pdflionPageMenu").getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).map(({ type }) => type)).toEqual(["stamp"]);
+  expect(await frame.evaluate(() => /** @type {any} */ (window).delayed)).toBe(true);
+  await expect(frame.locator("#pdflionEditorSelectButton")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("with no tool on, a long press beside the text opens the page's menu, selecting nothing", async ({
   page,
 }) => {
