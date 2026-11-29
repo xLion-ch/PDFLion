@@ -404,6 +404,83 @@ test("Paste in the pages' menu puts an image where it opened, and the select too
   }
 });
 
+/**
+ * @param {ElectronApplication} app
+ * @param {string} png as base64
+ * @returns {Promise<{ black: number, red: number }>} how many of its pixels
+ *   are black, as Pencil draws, and red, as copyRedImage()'s image
+ */
+const countColours = (app, png) =>
+  app.evaluate(({ nativeImage }, png) => {
+    const bitmap = nativeImage.createFromBuffer(Buffer.from(png, "base64")).toBitmap();
+    let [black, red] = [0, 0];
+    // BGRA.
+    for (let i = 0; i < bitmap.length; i += 4) {
+      const [b, g, r] = bitmap.subarray(i, i + 3);
+      if (r < 90 && g < 90 && b < 90) black++;
+      else if (r > 180 && g < 90 && b < 90) red++;
+    }
+    return { black, red };
+  }, png);
+
+test("a drawing shows over an image added after it, on the screen and as pdf.js renders it", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { app, page } = await pdflion([file]);
+  const restore = await keepClipboard(app);
+  try {
+    // A thick stroke, which Pencil takes once it's on.
+    await page.locator("#editorInkButton").click();
+    await page.evaluate(() =>
+      PDFViewerApplication.eventBus.dispatch("switchannotationeditorparams", {
+        source: null,
+        type: 22, // AnnotationEditorParamsType.INK_THICKNESS
+        value: 8,
+      }),
+    );
+    await drawStroke(page, [[200, 500], [400, 500]]);
+    await recordContextMenus(app);
+    await copyRedImage(app);
+    await openPageMenu(app, page, 300, 500);
+    await clickContextMenu(app, "Paste");
+    // Once the image has loaded, which gives it its size.
+    const imageBox = async () =>
+      (await editors(page)).find(({ type, selected }) => type === "stamp" && selected)?.box;
+    await expect.poll(async () => ((await imageBox()) ?? [0, 0, 0, 0])[2] - ((await imageBox()) ?? [0])[0]).toBeGreaterThan(10);
+    const [x1, y1, x2, y2] = /** @type {number[]} */ (await imageBox());
+    // Inside the image, with the stroke across its middle.
+    const from = [x1 + 2, y2 - 2];
+    const to = [x2 - 2, y1 + 2];
+
+    const [left, top] = await toWindow(page, from[0], from[1]);
+    const [right, bottom] = await toWindow(page, to[0], to[1]);
+    const shown = await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top } });
+    const onScreen = await countColours(app, shown.toString("base64"));
+    expect(onScreen.red).toBeGreaterThan(20);
+    expect(onScreen.black).toBeGreaterThan(20);
+
+    // As pdf.js renders it for printing and saving, through the screenshot tool.
+    await app.evaluate(({ clipboard }) => clipboard.writeText("before"));
+    await page.locator("#pdflionEditorScreenshotButton").click();
+    await page.mouse.move(left, top);
+    await page.mouse.down();
+    await page.mouse.move(right, bottom, { steps: 10 });
+    await page.mouse.up();
+    await expect(page.locator("#viewer-alert")).toHaveText("Screenshot copied to the clipboard");
+    const rendered = await app.evaluate(async ({ clipboard }) => {
+      const [item] = await clipboard.read();
+      return Buffer.from(await (await item.getType("image/png")).arrayBuffer()).toString("base64");
+    });
+    const asRendered = await countColours(app, rendered);
+    expect(asRendered.red).toBeGreaterThan(20);
+    expect(asRendered.black).toBeGreaterThan(20);
+  } finally {
+    await restore();
+  }
+});
+
 test("the pages' menu copies selected drawings, pastes them where it opens, and deletes", async ({
   pdflion,
 }) => {

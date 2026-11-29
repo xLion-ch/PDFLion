@@ -1274,6 +1274,7 @@
       followLines(app);
       app.eventBus.on("documentloaded", () => {
         trackEdits(app);
+        putImagesUnderMarks(app);
         checkLocked(app);
         // A reopened document shows changes to the file, not the file.
         if (!reopening) {
@@ -1630,6 +1631,55 @@
         };
       }
     });
+  }
+
+  /**
+   * Images and signatures made in the viewer go under its drawings and
+   * highlights, in the file as on the screen (overrides.css). pdf.js writes,
+   * prints and renders new annotations in the order they joined its storage,
+   * so an image added after a stroke would cover it. So the storage's
+   * `serializable`, which saveDocument(), printing and render() read, puts
+   * the new images first among the new annotations, each kind in its order.
+   *
+   * @param {any} app
+   */
+  function putImagesUnderMarks(app) {
+    const storage = app.pdfDocument?.annotationStorage;
+    let proto = storage && Object.getPrototypeOf(storage);
+    let descriptor;
+    while (proto && !(descriptor = Object.getOwnPropertyDescriptor(proto, "serializable"))) {
+      proto = Object.getPrototypeOf(proto);
+    }
+    const get = descriptor?.get;
+    if (!get || Object.hasOwn(storage, "serializable")) return;
+    Object.defineProperty(storage, "serializable", {
+      configurable: true,
+      get() {
+        const serializable = get.call(this);
+        if (!(serializable?.map instanceof Map)) return serializable;
+        return { ...serializable, map: imagesFirst(serializable.map) };
+      },
+    });
+  }
+
+  /**
+   * The new images first among the new annotations of `map`, `serializable`'s
+   * map, which pdf.js renders and writes in its order, page by page.
+   *
+   * @param {Map<string, any>} map
+   * @returns {Map<string, any>}
+   */
+  function imagesFirst(map) {
+    const entries = [...map];
+    const isNew = (/** @type {string} */ key) => key.startsWith(EDITOR_PREFIX);
+    const isImage = (/** @type {[string, any]} */ [key, value]) =>
+      isNew(key) && value?.annotationType === EDITOR_STAMP;
+    if (!entries.some(isImage)) return map;
+    return new Map([
+      ...entries.filter(([key]) => !isNew(key)),
+      ...entries.filter(isImage),
+      ...entries.filter((entry) => isNew(entry[0]) && !isImage(entry)),
+    ]);
   }
 
   /**

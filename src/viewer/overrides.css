@@ -878,6 +878,21 @@
   pointer-events: none !important;
 }
 
+/*
+ * Drawings and highlights show over images and signatures, as bridge.js
+ * saves and prints them. pdf.js draws their SVGs in the page's canvasWrapper,
+ * below the editing layer that holds images, so the layer stacks at 0, and
+ * they above it, letting presses through to the layers they now cover.
+ */
+#viewerContainer .page .annotationEditorLayer {
+  z-index: 0;
+}
+
+#viewerContainer .canvasWrapper svg:is(.draw, .highlight) {
+  z-index: 1;
+  pointer-events: none;
+}
+
 /* A highlight's outlines, which pdf.js draws on the page rather than in its editor. */
 .canvasWrapper svg.highlightOutline {
   display: none;
