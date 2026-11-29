@@ -114,9 +114,9 @@
   const EDITOR_HIGHLIGHT = 9;
 
   /**
-   * The tools in which only a pen draws while pen-only drawing is on, and
-   * fingers scroll and zoom: Pencil, whose ink mode the eraser is in too,
-   * and Highlight.
+   * The tools a pen draws with, in which its own touches pan nothing and
+   * resting palms are kept off while it's down: Pencil, whose ink mode the
+   * eraser and the select and screenshot tools are in too, and Highlight.
    */
   const PEN_TOOLS = new Set([EDITOR_INK, EDITOR_HIGHLIGHT]);
 
@@ -742,7 +742,7 @@
   let undoButtons = [];
 
   /**
-   * Whether only a pen draws in PEN_TOOLS, while fingers scroll and zoom, and
+   * Whether only a pen uses the tools, while fingers scroll and zoom, and
    * whether that was ever chosen, as main keeps them: see followPen().
    */
   let penOnly = false;
@@ -2160,7 +2160,7 @@
     const ui = uiManager(app);
     const overlay = lineOverlay;
     if (!ui || !overlay || overlay.root.hidden || down.button !== 0) return false;
-    if (areaTool !== "select" && isFingerKeptOff(app, down)) return false;
+    if (isFingerKeptOff(app, down)) return false;
     const line = lineOf(lineWithEnds(app));
     const place = placeOf(app, down);
     if (!line || !place || place.pageIndex !== line.editor.pageIndex) return false;
@@ -5688,9 +5688,10 @@
   /**
    * Pen-only drawing, as iPadOS's "Only Draw with Apple Pencil": the first
    * pen to press on a page turns it on, unless it was ever turned on or off
-   * before, and its item in the ⋮ menu turns it off. While it's on and Pencil, Highlight
-   * or the eraser is on, a finger's press on a page never reaches pdf.js's
-   * layers, which would draw, select or erase with it. Its default stays, so
+   * before, and its item in the ⋮ menu turns it off. While it's on and any
+   * tool is, a finger's press on a page never reaches pdf.js's layers, which
+   * would draw, select or erase with it, nor PDFLion's tools: fingers act as
+   * with no tool on. Its default stays, so
    * the browser scrolls, and pdf.js's TouchManager, which follows touch
    * events, pinches. The eraser and its circle leave such fingers alone too.
    *
@@ -5832,16 +5833,13 @@
   /**
    * @param {any} app
    * @param {PointerEvent} event
-   * @returns {boolean} whether it's a finger that only scrolls and zooms:
-   *   pen-only drawing is on, and so is Pencil, Highlight or the eraser. The
-   *   select and screenshot tools, which draw nothing, take fingers too.
+   * @returns {boolean} whether it's a finger that only scrolls and zooms, as
+   *   with no tool on: pen-only drawing is on, and so is a tool, any of them,
+   *   Pencil, Highlight, Text, the eraser, the select and screenshot tools.
    */
   function isFingerKeptOff(app, event) {
     return (
-      penOnly &&
-      !areaTool &&
-      event.pointerType === "touch" &&
-      PEN_TOOLS.has(app.pdfViewer?.annotationEditorMode)
+      penOnly && event.pointerType === "touch" && isToolMode(app.pdfViewer?.annotationEditorMode)
     );
   }
 
@@ -6053,18 +6051,15 @@
       "touchstart",
       (event) => {
         const [touch] = event.touches;
-        const mode = app.pdfViewer?.annotationEditorMode;
+        // The eraser and the area tools are in ink mode, a tool too.
         const drawsWithFingers =
-          mode !== EDITOR_NONE &&
-          mode !== EDITOR_DISABLE &&
+          isToolMode(app.pdfViewer?.annotationEditorMode) &&
           !isFingerKeptOff(app, /** @type {any} */ ({ pointerType: "touch" }));
         swipe =
           event.touches.length === 1 &&
           /** @type {any} */ (touch).touchType !== "stylus" &&
           isPageMode() &&
-          !drawsWithFingers &&
-          !erasing &&
-          !areaTool
+          !drawsWithFingers
             ? { x: touch.clientX, y: touch.clientY, time: event.timeStamp }
             : null;
       },

@@ -483,7 +483,7 @@
  * While the eraser, the select tool or the screenshot tool is on, pdf.js is
  * in Pencil's ink mode, and shows Pencil on with its option box open: shown
  * off instead. A touch on the pages erases, selects or takes a screenshot
- * rather than scrolls, and for the eraser only while fingers erase too.
+ * rather than scrolls, only while fingers use the tools too.
  */
 #outerContainer:is(.pdflionErasing, .pdflionSelecting, .pdflionCapturing) {
   #editorInkButton.toggled {
@@ -502,7 +502,7 @@
     display: none !important;
   }
 
-  &:is(.pdflionSelecting, .pdflionCapturing, :not(.pdflionPenOnly)) #viewerContainer .page {
+  &:not(.pdflionPenOnly) #viewerContainer .page {
     touch-action: none;
   }
 }
@@ -635,7 +635,7 @@
 
 /*
  * While only a pen draws (bridge.js's followPen()), fingers scroll the pages
- * under Highlight and the eraser too, and over text boxes, which pdf.js
+ * under Highlight, the eraser, and the select and screenshot tools too, and over text boxes, which pdf.js
  * gives `touch-action: none` for drawing with a finger. bridge.js cancels a
  * pen's touchmoves instead, as pdf.js does for Pencil.
  */

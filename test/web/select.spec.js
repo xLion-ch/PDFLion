@@ -197,7 +197,7 @@ test("with no tool on, a long press beside the text opens the page's menu, selec
   await expect(menu).toBeHidden();
 });
 
-test("with pen-only drawing on, a finger's drag still selects in the select tool", async ({
+test("with pen-only drawing on, fingers select, copy and type nothing, as with no tool on", async ({
   page,
 }) => {
   await openAppExplained(page);
@@ -209,18 +209,47 @@ test("with pen-only drawing on, a finger's drag still selects in the select tool
   await expect(frame.locator("#outerContainer")).toHaveClass(/pdflionPenOnly/);
   await frame.locator("#pdflionEditorSelectButton").click();
   await expect.poll(async () => (await editors(frame)).length).toBe(1);
-  // The pages don't scroll under a finger.
-  const touchAction = await frame
-    .locator(FIRST_PAGE)
-    .evaluate((element) => getComputedStyle(element).touchAction);
-  expect(touchAction).toBe("none");
+  // The pages scroll under a finger.
+  const touchAction = () =>
+    frame.locator(FIRST_PAGE).evaluate((element) => getComputedStyle(element).touchAction);
+  expect(await touchAction()).not.toBe("none");
 
   const finger = { pointerType: /** @type {const} */ ("touch"), pointerId: 23 };
-  await dispatch(frame, FIRST_PAGE, [
+  const drag = [
     { ...finger, type: "pointerdown", at: [0.05, 0.15] },
     { ...finger, type: "pointermove", at: [0.3, 0.3] },
     { ...finger, type: "pointermove", at: [0.6, 0.5] },
     { ...finger, type: "pointerup", at: [0.6, 0.5] },
+  ];
+  await dispatch(frame, FIRST_PAGE, drag);
+  await frame.waitForTimeout(300);
+  expect((await editors(frame))[0].selected).toBe(false);
+  const marquee = frame.locator("#pdflionMarquee");
+  await expect(marquee).toBeHidden();
+
+  // Nor does the screenshot tool take it.
+  await frame.locator("#pdflionEditorScreenshotButton").click();
+  expect(await touchAction()).not.toBe("none");
+  await dispatch(frame, FIRST_PAGE, drag.slice(0, 3));
+  await expect(marquee).toBeHidden();
+  await dispatch(frame, FIRST_PAGE, drag.slice(3));
+
+  // Nor Text, where a tap would add a text box.
+  await frame.locator("#editorFreeTextButton").click();
+  await dispatch(frame, FIRST_PAGE, [
+    { ...finger, type: "pointerdown", at: [0.5, 0.6] },
+    { ...finger, type: "pointerup", at: [0.5, 0.6] },
   ]);
+  await frame.waitForTimeout(300);
+  expect((await editors(frame)).map(({ type }) => type)).toEqual(["ink"]);
+
+  // A pen still selects.
+  await frame.locator("#pdflionEditorSelectButton").click();
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 24 };
+  await dispatch(
+    frame,
+    FIRST_PAGE,
+    drag.map((event) => ({ ...event, ...pen })),
+  );
   await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
 });
