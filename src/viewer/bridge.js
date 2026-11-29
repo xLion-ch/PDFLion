@@ -202,9 +202,10 @@
   /**
    * A stroke held still that isn't straight becomes a triangle, a rectangle,
    * a circle or an ellipse, if it's drawn as one (recognizeShape() in
-   * geometry.js), at least this many CSS pixels across.
+   * geometry.js), at least `shortest` CSS pixels across. Points closer than
+   * `step` count as one, against a pen's jitter.
    */
-  const SHAPE_LIMITS = { shortest: 24 };
+  const SHAPE_LIMITS = { shortest: 24, step: 3 };
 
   /**
    * A screenshot's pixels for each CSS pixel, at least, as on a Retina
@@ -602,6 +603,8 @@
    * @property {HTMLElement} page
    * @property {number[]} points where the pointer went, in the window
    * @property {number[]} anchor where it's held, in the window
+   * @property {number} anchorAt how many of `points` came before it was held
+   *   there, after which a pen jitters
    * @property {ReturnType<typeof setTimeout> | null} timer
    * @property {boolean} straight whether it has become a line or a shape
    * @property {{ kind: string, points: Float32Array, scaled: number[] } | null} shape
@@ -1862,6 +1865,7 @@
       page,
       points: [down.clientX, down.clientY],
       anchor: [down.clientX, down.clientY],
+      anchorAt: 2,
       timer: null,
       straight: false,
       shape: null,
@@ -1888,6 +1892,7 @@
       showHeldLine(held, [x, y]);
     } else if (Math.hypot(x - held.anchor[0], y - held.anchor[1]) > LINE_HOLD_SLOP) {
       held.anchor = [x, y];
+      held.anchorAt = held.points.length;
       holdStroke(app, held);
     }
   }
@@ -1907,7 +1912,8 @@
       const { points, anchor } = held;
       if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) return;
       const geometry = window.PDFLionGeometry;
-      const stroke = [...points, ...anchor];
+      // Up to where it's held, without the jitter of a pen held still.
+      const stroke = [...points.slice(0, held.anchorAt), ...anchor];
       const straight = geometry.isStraight(stroke, LINE_LIMITS);
       const shape = straight ? null : geometry.recognizeShape(stroke, SHAPE_LIMITS);
       if (!straight && !shape) return;

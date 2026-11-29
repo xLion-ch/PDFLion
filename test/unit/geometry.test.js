@@ -289,7 +289,7 @@ describe("isStraight", () => {
 });
 
 describe("recognizeShape", () => {
-  const limits = { shortest: 24 };
+  const limits = { shortest: 24, step: 3 };
   /** A wobble, the same every run. */
   let seed = 1;
   const wobble = () => (seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5;
@@ -346,6 +346,22 @@ describe("recognizeShape", () => {
     assert.equal(kind(oval(20, 20)), "circle");
     assert.equal(kind(oval(150, 70)), "ellipse");
     assert.equal(kind(oval(150, 70, { tilt: 0.6 })), "ellipse");
+  });
+
+  it("takes small shapes a pen draws, noisy at 240 points a second, and strokes that close past their start", () => {
+    /** @param {number[][]} corners @param {number} size */
+    const dense = (corners, size) =>
+      corners.slice(1).flatMap((to, i) =>
+        line(corners[i][0] * size, corners[i][1] * size, to[0] * size, to[1] * size, 60)
+          .slice(i ? 2 : 0)
+          .map((value) => value + 1.5 * wobble()),
+      );
+    for (const size of [40, 120]) {
+      assert.equal(kind(dense([[0, 0], [1, 0], [1, 1], [0, 1], [0.02, 0.03]], size)), "rectangle", `${size}`);
+      assert.equal(kind(dense([[0, 1], [0.5, 0], [1, 1], [0.03, 0.98]], size)), "triangle", `${size}`);
+      assert.equal(kind(dense([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0], [0.25, 0]], size)), "rectangle", `${size}`);
+    }
+    assert.equal(kind(oval(100, 100, { turns: 1.15 })), "circle");
   });
 
   it("leaves out open strokes, strokes going round twice, scribbles, other polygons and small shapes", () => {

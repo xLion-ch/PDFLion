@@ -232,6 +232,33 @@ test("a pen stroke held still at its end becomes a straight line, whose end the 
   expect(await lines()).toHaveLength(1);
 });
 
+test("a closed pen stroke held still, jittering, becomes a rectangle", async ({ page }) => {
+  const frame = await openPaper(page);
+  await frame.locator("#editorInkButton").tap();
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 2 };
+  /** @type {[number, number][]} */
+  const corners = [[0.2, 0.2], [0.35, 0.205], [0.35, 0.3], [0.2, 0.295], [0.2, 0.203]];
+  const outline = corners.slice(1).flatMap((to, i) => line(corners[i], to).slice(i ? 1 : 0));
+  const steps = strokeSteps(outline, pen);
+  // A pen held still isn't: it jitters by a pixel or two, 240 times a second.
+  const jitter = Array.from({ length: 240 }, (_, i) => ({
+    ...pen,
+    type: /** @type {const} */ ("pointermove"),
+    at: /** @type {[number, number]} */ ([0.2 + (i % 3) * 0.002, 0.203 + (i % 2) * 0.002]),
+    wait: 5,
+  }));
+  steps.splice(-1, 0, ...jitter);
+  await dispatch(frame, FIRST_PAGE, steps);
+  await expect.poll(() => types(frame)).toEqual(["ink"]);
+  const stroke = await frame.evaluate(() => {
+    const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
+    return [...[...ui.getEditors(0)][0].serialize(true).paths.points[0]];
+  });
+  // Four corners, and the first again.
+  expect(stroke).toHaveLength(10);
+  expect(stroke.slice(0, 2)).toEqual(stroke.slice(-2));
+});
+
 test("a favourite picked with a tap draws in its colour and thickness with the pen", async ({
   page,
 }) => {
