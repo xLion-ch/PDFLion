@@ -1,6 +1,7 @@
 /**
- * Straight lines: a stroke of Pencil's held still at its end becomes a
- * drawing of a straight line, whose ends and whole a drag moves.
+ * Straight lines and shapes: a stroke of Pencil's held still at its end
+ * becomes a drawing of a straight line, whose ends and whole a drag moves,
+ * or of a rectangle, a triangle or a circle.
  */
 import path from "node:path";
 import { clickMenu, expect, isEdited, tempDir, test } from "./pdflion.js";
@@ -127,6 +128,68 @@ test("moving on after the hold moves the line's end, until the lift", async ({ p
   await draw(page, [[100, 600], [200, 603], [300, 600], [250, 700]], { hold: HOLD, holdAt: 2 });
   await expect.poll(async () => (await editors(page))[0]?.points[0]).toBeTruthy();
   expect(near((await editors(page))[0].points[0], [100, 600, 250, 700])).toBe(true);
+});
+
+test("a closed stroke held still becomes a rectangle, a triangle or a circle, as one step to undo", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { page } = await pdflion([file]);
+
+  // A wobbly rectangle, from the middle of a side.
+  await draw(page, [[200, 503], [302, 500], [299, 652], [101, 648], [100, 498], [190, 502]], { hold: HOLD });
+  await expect.poll(async () => (await editors(page)).length).toBe(1);
+  const [rectangle] = (await editors(page))[0].points;
+  expect(rectangle).toHaveLength(10);
+  for (const corner of [[100, 500], [300, 500], [300, 650], [100, 650]]) {
+    const at = (/** @type {number} */ i) => [rectangle[2 * i], rectangle[2 * i + 1]];
+    const found = [0, 1, 2, 3].some((i) => Math.hypot(at(i)[0] - corner[0], at(i)[1] - corner[1]) <= 4);
+    expect(found, `a corner near ${corner}`).toBe(true);
+  }
+  // pdf.js's own drawing of the stroke went with it, and a shape has no ends.
+  expect(await page.locator(".canvasWrapper svg.draw.pdflionStraightened").count()).toBe(0);
+  await expect(page.locator("#pdflionLinePreview")).toBeHidden();
+  expect(await endsShown(page)).toBe(false);
+
+  await draw(page, [[350, 500], [425, 640], [500, 500], [355, 502]], { hold: HOLD });
+  await expect.poll(async () => (await editors(page)).length).toBe(2);
+  expect((await editors(page))[1].points[0]).toHaveLength(8);
+
+  const circle = Array.from({ length: 25 }, (_, i) => {
+    const angle = (2 * Math.PI * i) / 24;
+    return [150 + 50 * Math.cos(angle), 720 + 50 * Math.sin(angle)];
+  });
+  await draw(page, circle, { hold: HOLD });
+  await expect.poll(async () => (await editors(page)).length).toBe(3);
+  const [round] = (await editors(page))[2].points;
+  expect(round.length).toBeGreaterThan(100);
+  for (let i = 0; i < round.length; i += 2) {
+    expect(Math.abs(Math.hypot(round[i] - 150, round[i + 1] - 720) - 50)).toBeLessThan(4);
+  }
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await editors(page)).length).toBe(2);
+});
+
+test("moving on after a shape's hold scales it, until the lift", async ({ pdflion }) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { page } = await pdflion([file]);
+  // Held at its start, (100, 500), 100 from the middle along each axis, then
+  // on to twice as far.
+  await draw(page, [[100, 500], [300, 500], [300, 700], [100, 700], [100, 502], [0, 400]], {
+    hold: HOLD,
+    holdAt: 4,
+  });
+  await expect.poll(async () => (await editors(page)).length).toBe(1);
+  const [rectangle] = (await editors(page))[0].points;
+  const xs = rectangle.filter((_, i) => i % 2 === 0);
+  const ys = rectangle.filter((_, i) => i % 2 === 1);
+  expect(Math.abs(Math.min(...xs) - 0)).toBeLessThan(6);
+  expect(Math.abs(Math.max(...xs) - 400)).toBeLessThan(6);
+  expect(Math.abs(Math.min(...ys) - 400)).toBeLessThan(6);
+  expect(Math.abs(Math.max(...ys) - 800)).toBeLessThan(6);
 });
 
 test("a curve, a quick stroke and a short one stay as drawn", async ({ pdflion }) => {

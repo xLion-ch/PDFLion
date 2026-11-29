@@ -1,6 +1,6 @@
 /**
  * Geometry for the eraser, the select tool's rectangle, and Pencil's straight
- * lines. A stroke is a flat list of x, y pairs in PDF coordinates, as pdf.js's
+ * lines and shapes. A stroke is a flat list of x, y pairs in PDF coordinates, as pdf.js's
  * ink editors give them (`serialize(true).paths.points`), and the eraser is a
  * circle.
  *
@@ -314,8 +314,318 @@
     return travelled <= length + 2 * reach;
   }
 
+  /**
+   * How a closed stroke must be drawn to become a shape, as shares of the
+   * diagonal of the box around it: how near its end comes back to its start,
+   * how far apart corners are at least (the Ramer–Douglas–Peucker tolerance),
+   * and how far it may stray from the shape on average.
+   */
+  const SHAPE_CLOSURE = 0.2;
+  const SHAPE_CORNER = 0.06;
+  const SHAPE_FIT = 0.035;
+
+  /** The turn at a corner, in degrees, below which it's no corner. */
+  const SHAPE_LEAST_TURN = 35;
+
+  /** How far a rectangle's corners may be from right angles, in degrees. */
+  const SHAPE_RIGHT_SLOP = 25;
+
+  /** How near upright, in degrees, a rectangle or an ellipse is made upright. */
+  const SHAPE_UPRIGHT = 7;
+
+  /** How unequal an ellipse's axes may be, as a share, to make it a circle. */
+  const SHAPE_ROUND = 0.12;
+
+  /** How many points an ellipse's stroke has, besides the first again at its end. */
+  const ELLIPSE_POINTS = 72;
+
+  /**
+   * @typedef {object} Shape
+   * @property {"triangle" | "rectangle" | "circle" | "ellipse"} kind
+   * @property {Float32Array} points its outline, closed: the first point again last
+   */
+
+  /**
+   * Which shape a stroke drawn by hand is likely meant as: a triangle, a
+   * rectangle, a circle or an ellipse, of any size and turned any way, but
+   * rectangles and ellipses near upright are made upright. The stroke must
+   * end near where it started, go round once, and stay near the shape.
+   * Whichever fits it best of them wins, so that a circle drawn with four
+   * flat sides isn't a rectangle.
+   *
+   * @param {Points} points in any units, such as the window's pixels
+   * @param {{ shortest: number }} limits the smallest shape, across its box's
+   *   longer side
+   * @returns {Shape | null}
+   */
+  function recognizeShape(points, { shortest }) {
+    const count = pointCount(points);
+    if (count < 8) return null;
+    const box = boxOf(points, count);
+    const diagonal = Math.hypot(box[2] - box[0], box[3] - box[1]);
+    if (Math.max(box[2] - box[0], box[3] - box[1]) < shortest) return null;
+    const gap = Math.hypot(
+      points[2 * count - 2] - points[0],
+      points[2 * count - 1] - points[1],
+    );
+    if (gap > SHAPE_CLOSURE * diagonal) return null;
+    // Evenly along the stroke, so that slow parts don't count for more.
+    const even = evenly(points, diagonal / 100);
+    const travelled = runLength([...even]);
+
+    /**
+     * The shapes it may be, and the polygon through its corners, which
+     * leaves it as drawn if it fits best, as a pentagon or a rhombus would.
+     * @type {({ kind: Shape["kind"] | null, points: Float32Array, error: number })[]}
+     */
+    const candidates = [];
+    const ellipse = fitEllipse(even);
+    if (ellipse) candidates.push(ellipse);
+    const corners = cornersOf(even, SHAPE_CORNER * diagonal);
+    const rectangle = corners.length === 4 ? fitRectangle(corners, even) : null;
+    if (corners.length === 3) candidates.push(polygonShape("triangle", corners, even));
+    else if (rectangle) candidates.push(rectangle);
+    else if (corners.length >= 4) candidates.push(polygonShape(null, corners, even));
+    const best = candidates
+      .filter(({ points: outline }) => {
+        // Once round, give or take the gap and a wobble.
+        const perimeter = runLength([...outline]);
+        return travelled >= 0.75 * perimeter && travelled <= 1.35 * perimeter;
+      })
+      .sort((a, b) => a.error - b.error)[0];
+    if (!best?.kind || best.error > SHAPE_FIT * diagonal) return null;
+    return { kind: best.kind, points: best.points };
+  }
+
+  /**
+   * @param {Points} points
+   * @param {number} count
+   * @returns {number[]} x1, y1, x2, y2 of the box around them
+   */
+  function boxOf(points, count) {
+    let [x1, y1, x2, y2] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < count; i++) {
+      const [x, y] = [points[2 * i], points[2 * i + 1]];
+      [x1, y1, x2, y2] = [Math.min(x1, x), Math.min(y1, y), Math.max(x2, x), Math.max(y2, y)];
+    }
+    return [x1, y1, x2, y2];
+  }
+
+  /**
+   * @param {Points} points
+   * @param {number} step
+   * @returns {number[]} points every `step` along the stroke, from its first
+   *   to its last
+   */
+  function evenly(points, step) {
+    const count = pointCount(points);
+    const result = [points[0], points[1]];
+    let left = step;
+    for (let i = 1; i < count; i++) {
+      let [ax, ay, bx, by] = segment(points, i - 1);
+      let length = Math.hypot(bx - ax, by - ay);
+      while (length >= left) {
+        const t = left / length;
+        [ax, ay] = [ax + t * (bx - ax), ay + t * (by - ay)];
+        result.push(ax, ay);
+        length -= left;
+        left = step;
+      }
+      left -= length;
+    }
+    result.push(points[2 * count - 2], points[2 * count - 1]);
+    return result;
+  }
+
+  /**
+   * The corners of a closed stroke: the Ramer–Douglas–Peucker points of its
+   * two halves, from its start to the point furthest from it and back, less
+   * those where it hardly turns, as where it started along a side.
+   *
+   * @param {number[]} points
+   * @param {number} tolerance
+   * @returns {number[][]} the corners, in order along the stroke
+   */
+  function cornersOf(points, tolerance) {
+    const count = pointCount(points);
+    let far = 0;
+    let farthest = -1;
+    for (let i = 1; i < count; i++) {
+      const distance = Math.hypot(points[2 * i] - points[0], points[2 * i + 1] - points[1]);
+      if (distance > farthest) [far, farthest] = [i, distance];
+    }
+    const kept = new Set([0, far]);
+    simplify(points, 0, far, tolerance, kept);
+    simplify(points, far, count - 1, tolerance, kept);
+    /** @type {number[][]} */
+    let corners = [...kept]
+      .sort((a, b) => a - b)
+      .map((i) => [points[2 * i], points[2 * i + 1]]);
+    // Until every corner left turns enough.
+    for (let changed = true; changed && corners.length >= 3; ) {
+      changed = false;
+      let flattest = -1;
+      let least = Infinity;
+      corners.forEach((corner, i) => {
+        const turn = turnAt(corners.at(i - 1) ?? corner, corner, corners[(i + 1) % corners.length]);
+        if (turn < least) [flattest, least] = [i, turn];
+      });
+      if (least < SHAPE_LEAST_TURN) {
+        corners = corners.filter((_, i) => i !== flattest);
+        changed = true;
+      }
+    }
+    return corners;
+  }
+
+  /**
+   * Adds to `kept` the points between `from` and `to` that Ramer–Douglas–
+   * Peucker keeps at a tolerance.
+   *
+   * @param {number[]} points
+   * @param {number} from
+   * @param {number} to
+   * @param {number} tolerance
+   * @param {Set<number>} kept
+   */
+  function simplify(points, from, to, tolerance, kept) {
+    let furthest = -1;
+    let distance = tolerance;
+    const [ax, ay, bx, by] = [points[2 * from], points[2 * from + 1], points[2 * to], points[2 * to + 1]];
+    for (let i = from + 1; i < to; i++) {
+      const away = distanceToSegment(points[2 * i], points[2 * i + 1], ax, ay, bx, by);
+      if (away > distance) [furthest, distance] = [i, away];
+    }
+    if (furthest < 0) return;
+    kept.add(furthest);
+    simplify(points, from, furthest, tolerance, kept);
+    simplify(points, furthest, to, tolerance, kept);
+  }
+
+  /**
+   * @param {number[]} a
+   * @param {number[]} b
+   * @param {number[]} c
+   * @returns {number} how far the way from a through b to c turns at b, in
+   *   degrees, from 0 for straight on to 180 for straight back
+   */
+  function turnAt(a, b, c) {
+    const first = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    const second = Math.atan2(c[1] - b[1], c[0] - b[0]);
+    const turn = Math.abs(((second - first) * 180) / Math.PI) % 360;
+    return turn > 180 ? 360 - turn : turn;
+  }
+
+  /**
+   * @param {Shape["kind"] | null} kind null for none of the shapes
+   * @param {number[][]} corners
+   * @param {number[]} points the stroke
+   * @returns {{ kind: Shape["kind"] | null, points: Float32Array, error: number }}
+   *   the polygon through the corners
+   */
+  function polygonShape(kind, corners, points) {
+    const outline = Float32Array.from([...corners, corners[0]].flat());
+    return { kind, points: outline, error: meanDistance(points, outline) };
+  }
+
+  /**
+   * @param {number[][]} corners four, in order around
+   * @param {number[]} points the stroke
+   * @returns {(Shape & { error: number }) | null} the rectangle at the
+   *   corners, turned as its sides are on average, if they're near right
+   *   angles
+   */
+  function fitRectangle(corners, points) {
+    for (let i = 0; i < 4; i++) {
+      const turn = turnAt(corners[(i + 3) % 4], corners[i], corners[(i + 1) % 4]);
+      if (Math.abs(turn - 90) > SHAPE_RIGHT_SLOP) return null;
+    }
+    // The sides' directions, four times over, so that all four agree.
+    let [cos, sin] = [0, 0];
+    for (let i = 0; i < 4; i++) {
+      const [a, b] = [corners[i], corners[(i + 1) % 4]];
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const angle = 4 * Math.atan2(b[1] - a[1], b[0] - a[0]);
+      [cos, sin] = [cos + length * Math.cos(angle), sin + length * Math.sin(angle)];
+    }
+    const angle = upright(Math.atan2(sin, cos) / 4);
+    const [ux, uy] = [Math.cos(angle), Math.sin(angle)];
+    // The corners along and across, two on each side.
+    const along = corners.map(([x, y]) => x * ux + y * uy).sort((a, b) => a - b);
+    const across = corners.map(([x, y]) => y * ux - x * uy).sort((a, b) => a - b);
+    const [u1, u2] = [(along[0] + along[1]) / 2, (along[2] + along[3]) / 2];
+    const [v1, v2] = [(across[0] + across[1]) / 2, (across[2] + across[3]) / 2];
+    const at = (/** @type {number} */ u, /** @type {number} */ v) => [u * ux - v * uy, u * uy + v * ux];
+    const outline = Float32Array.from([at(u1, v1), at(u2, v1), at(u2, v2), at(u1, v2), at(u1, v1)].flat());
+    return { kind: "rectangle", points: outline, error: meanDistance(points, outline) };
+  }
+
+  /**
+   * @param {number[]} points the stroke, evenly along it
+   * @returns {(Shape & { error: number }) | null} the ellipse along the
+   *   stroke's main axes, as wide as it reaches along each, or a circle if
+   *   they're about as long
+   */
+  function fitEllipse(points) {
+    const count = pointCount(points);
+    let [mx, my] = [0, 0];
+    for (let i = 0; i < count; i++) [mx, my] = [mx + points[2 * i], my + points[2 * i + 1]];
+    [mx, my] = [mx / count, my / count];
+    let [xx, yy, xy] = [0, 0, 0];
+    for (let i = 0; i < count; i++) {
+      const [dx, dy] = [points[2 * i] - mx, points[2 * i + 1] - my];
+      [xx, yy, xy] = [xx + dx * dx, yy + dy * dy, xy + dx * dy];
+    }
+    const angle = upright(Math.atan2(2 * xy, xx - yy) / 2);
+    const [ux, uy] = [Math.cos(angle), Math.sin(angle)];
+    let [u1, u2, v1, v2] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (let i = 0; i < count; i++) {
+      const [x, y] = [points[2 * i], points[2 * i + 1]];
+      const [u, v] = [x * ux + y * uy, y * ux - x * uy];
+      [u1, u2, v1, v2] = [Math.min(u1, u), Math.max(u2, u), Math.min(v1, v), Math.max(v2, v)];
+    }
+    let [a, b] = [(u2 - u1) / 2, (v2 - v1) / 2];
+    if (!(a > 0 && b > 0)) return null;
+    const round = Math.abs(a - b) <= SHAPE_ROUND * Math.max(a, b);
+    if (round) a = b = (a + b) / 2;
+    const [cu, cv] = [(u1 + u2) / 2, (v1 + v2) / 2];
+    const outline = [];
+    for (let i = 0; i <= ELLIPSE_POINTS; i++) {
+      const t = (2 * Math.PI * (i % ELLIPSE_POINTS)) / ELLIPSE_POINTS;
+      const [u, v] = [cu + a * Math.cos(t), cv + b * Math.sin(t)];
+      outline.push(u * ux - v * uy, u * uy + v * ux);
+    }
+    const shape = Float32Array.from(outline);
+    return { kind: round ? "circle" : "ellipse", points: shape, error: meanDistance(points, shape) };
+  }
+
+  /**
+   * @param {number} angle of a rectangle's side or an ellipse's axis, in radians
+   * @returns {number} the angle, or the nearest right angle if it's near one
+   */
+  function upright(angle) {
+    const quarter = Math.PI / 2;
+    const nearest = Math.round(angle / quarter) * quarter;
+    return Math.abs(angle - nearest) <= (SHAPE_UPRIGHT * Math.PI) / 180 ? nearest : angle;
+  }
+
+  /**
+   * @param {number[]} points
+   * @param {Points} outline
+   * @returns {number} how far the points are from the outline, on average
+   */
+  function meanDistance(points, outline) {
+    const count = pointCount(points);
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      total += distanceToPolyline([points[2 * i], points[2 * i + 1]], outline);
+    }
+    return total / count;
+  }
+
   window.PDFLionGeometry = Object.freeze({
     isStraight,
+    recognizeShape,
     resample,
     distanceToPolyline,
     hitsStroke,
