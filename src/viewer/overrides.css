@@ -249,6 +249,15 @@
   display: none !important;
 }
 
+/* pdf.js's Text tool, which PDFLion's own replaces (bridge.js's addTextTool()). */
+#editorFreeText {
+  display: none !important;
+}
+
+#pdflionEditorTextButton::before {
+  mask-image: url(/pdflion/icons/text_fields.svg);
+}
+
 #pdflionEditorSelectButton::before {
   mask-image: url(/pdflion/icons/select_area.svg);
 }
@@ -289,6 +298,10 @@
 
   &[data-tool="pdflionEditorScreenshotButton"]::before {
     mask-image: url(/pdflion/icons/screenshot_region.svg);
+  }
+
+  &[data-tool="pdflionEditorTextButton"]::before {
+    mask-image: url(/pdflion/icons/text_fields.svg);
   }
 
   &[data-tool="editorStampButton"]::before {
@@ -485,7 +498,7 @@
  * off instead. A touch on the pages erases, selects or takes a screenshot
  * rather than scrolls, only while fingers use the tools too.
  */
-#outerContainer:is(.pdflionErasing, .pdflionSelecting, .pdflionCapturing) {
+#outerContainer:is(.pdflionErasing, .pdflionSelecting, .pdflionCapturing, .pdflionTexting) {
   #editorInkButton.toggled {
     background-color: transparent;
 
@@ -1872,5 +1885,263 @@ dialog .buttonRow {
 
   #outerContainer.pdflionSelecting .annotationEditorLayer :is(.inkEditor, .highlightEditor).selectedEditor {
     outline-color: Highlight;
+  }
+}
+
+/*
+ * PDFLion's text tool (bridge.js's followTextBoxes()). A tap on a page opens
+ * a text box there, whose text is laid out in points, a pixel each, and
+ * scaled to the page's zoom. Its handles resize it, its frame moves it, and
+ * its bar formats the text at the caret or selected.
+ */
+#outerContainer.pdflionTexting #viewerContainer .page {
+  cursor: text;
+}
+
+.pdflionTextBox {
+  position: absolute;
+  z-index: 100002;
+  /* The frame around the text, which a drag moves the box by. */
+  margin: -4px;
+  padding: 4px;
+  box-sizing: content-box;
+  border-radius: var(--md-shape-extra-small);
+  outline: 1px dashed var(--md-sys-color-primary);
+  outline-offset: -1px;
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.pdflionTextContent {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  box-sizing: border-box;
+  transform-origin: 0 0;
+  /* Helvetica's metrics, which the saved text is laid out in (richtext.js). */
+  font: 12px / 1.2 Helvetica, Arial, sans-serif;
+  color: #000000;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  text-align: start;
+  outline: none;
+  cursor: text;
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  touch-action: manipulation;
+
+  & :is(div, p) {
+    margin: 0;
+  }
+
+  & :is(ul, ol) {
+    margin: 0;
+    padding-inline-start: 1.6em;
+  }
+
+  & li {
+    margin: 0;
+  }
+}
+
+/* Over the saved box it was opened from, which the page still draws. */
+.pdflionReplacing .pdflionTextContent {
+  background-color: #ffffff;
+}
+
+.pdflionTextHandle {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1px solid #ffffff;
+  border-radius: 50%;
+  background-color: var(--md-sys-color-primary);
+  touch-action: none;
+
+  &[data-edge="nw"] { top: -5px; left: -5px; cursor: nwse-resize; }
+  &[data-edge="n"] { top: -5px; left: calc(50% - 5px); cursor: ns-resize; }
+  &[data-edge="ne"] { top: -5px; right: -5px; cursor: nesw-resize; }
+  &[data-edge="e"] { top: calc(50% - 5px); right: -5px; cursor: ew-resize; }
+  &[data-edge="se"] { bottom: -5px; right: -5px; cursor: nwse-resize; }
+  &[data-edge="s"] { bottom: -5px; left: calc(50% - 5px); cursor: ns-resize; }
+  &[data-edge="sw"] { bottom: -5px; left: -5px; cursor: nesw-resize; }
+  &[data-edge="w"] { top: calc(50% - 5px); left: -5px; cursor: ew-resize; }
+}
+
+.pdflionTextBar {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: -4px;
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border-radius: var(--md-shape-small);
+  background-color: var(--md-sys-color-surface-container-high);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  color: var(--md-sys-color-on-surface);
+  cursor: default;
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.pdflionTextFormat {
+  position: relative;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--md-shape-extra-small);
+  background: none;
+  color: inherit;
+  font: 600 15px / 1 Helvetica, Arial, sans-serif;
+
+  &:hover {
+    background-color: var(--md-hover);
+  }
+
+  &.toggled {
+    background-color: var(--md-sys-color-secondary-container);
+    color: var(--md-sys-color-on-secondary-container);
+  }
+
+  /* The label is for screen readers and the tooltip; the glyph shows. */
+  & > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  &::before {
+    display: block;
+  }
+}
+
+.pdflionText-bold::before {
+  content: "B";
+  font-weight: 700;
+}
+
+.pdflionText-italic::before {
+  content: "I";
+  font-family: Georgia, "Times New Roman", serif;
+  font-style: italic;
+}
+
+.pdflionText-underline::before {
+  content: "U";
+  text-decoration: underline;
+}
+
+.pdflionText-colour::before {
+  content: "A";
+  border-bottom: 4px solid var(--swatch, #000000);
+}
+
+/* The size's number shows, rather than a glyph. */
+.pdflionTextFormat.pdflionText-size {
+  font-weight: 400;
+
+  & > span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+}
+
+:is(.pdflionText-bulleted, .pdflionText-numbered, .pdflionText-favourite)::before {
+  content: "";
+  width: 20px;
+  height: 20px;
+  margin: auto;
+  background-color: currentColor;
+  mask-size: contain;
+}
+
+.pdflionText-bulleted::before {
+  mask-image: url(/pdflion/icons/list_bulleted.svg);
+}
+
+.pdflionText-numbered::before {
+  mask-image: url(/pdflion/icons/list_numbered.svg);
+}
+
+.pdflionText-favourite::before {
+  mask-image: url(/pdflion/icons/star.svg);
+}
+
+.pdflionTextMenu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 200px;
+  padding: 6px;
+  border-radius: var(--md-shape-small);
+  background-color: var(--md-sys-color-surface-container-high);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+}
+
+.pdflionTextMenuItem {
+  min-width: 36px;
+  height: 32px;
+  border: none;
+  border-radius: var(--md-shape-extra-small);
+  background: none;
+  color: var(--md-sys-color-on-surface);
+  font: 14px / 1 Helvetica, Arial, sans-serif;
+
+  &:hover {
+    background-color: var(--md-hover);
+  }
+}
+
+.pdflionTextColours .pdflionTextMenuItem {
+  min-width: 28px;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--md-sys-color-outline);
+  border-radius: 50%;
+  background-color: var(--swatch);
+}
+
+@media (pointer: coarse) {
+  .pdflionTextHandle {
+    width: 20px;
+    height: 20px;
+
+    &[data-edge="nw"] { top: -10px; left: -10px; }
+    &[data-edge="n"] { top: -10px; left: calc(50% - 10px); }
+    &[data-edge="ne"] { top: -10px; right: -10px; }
+    &[data-edge="e"] { top: calc(50% - 10px); right: -10px; }
+    &[data-edge="se"] { bottom: -10px; right: -10px; }
+    &[data-edge="s"] { bottom: -10px; left: calc(50% - 10px); }
+    &[data-edge="sw"] { bottom: -10px; left: -10px; }
+    &[data-edge="w"] { top: calc(50% - 10px); left: -10px; }
+  }
+
+  .pdflionTextFormat {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .pdflionTextMenuItem {
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .pdflionTextColours .pdflionTextMenuItem {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
   }
 }

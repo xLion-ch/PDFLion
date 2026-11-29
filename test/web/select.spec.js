@@ -388,13 +388,21 @@ test("with pen-only drawing on, fingers select, copy and type nothing, as with n
   await expect(marquee).toBeHidden();
   await dispatch(frame, FIRST_PAGE, drag.slice(3));
 
-  // Nor Text, where a tap would add a text box.
-  await frame.locator("#editorFreeTextButton").click();
+  // Nor Text, where a tap would open a text box, in the click after it.
+  await frame.locator("#pdflionEditorTextButton").click();
   await dispatch(frame, FIRST_PAGE, [
     { ...finger, type: "pointerdown", at: [0.5, 0.6] },
     { ...finger, type: "pointerup", at: [0.5, 0.6] },
   ]);
+  await frame.locator(FIRST_PAGE).evaluate((element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const [clientX, clientY] = [left + width * 0.5, top + height * 0.6];
+    document.elementFromPoint(clientX, clientY)?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, clientX, clientY }),
+    );
+  });
   await frame.waitForTimeout(300);
+  await expect(frame.locator(".pdflionTextBox")).toHaveCount(0);
   expect((await editors(frame)).map(({ type }) => type)).toEqual(["ink"]);
 
   // A pen still selects.

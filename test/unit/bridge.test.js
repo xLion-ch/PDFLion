@@ -9,6 +9,7 @@ const SRC = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..", "src"
 const BRIDGE = fs.readFileSync(path.join(SRC, "viewer", "bridge.js"), "utf8");
 const GEOMETRY = fs.readFileSync(path.join(SRC, "viewer", "geometry.js"), "utf8");
 const BACKGROUNDS = fs.readFileSync(path.join(SRC, "viewer", "backgrounds.js"), "utf8");
+const RICH_TEXT = fs.readFileSync(path.join(SRC, "viewer", "richtext.js"), "utf8");
 const TEXTS = fs.readFileSync(path.join(SRC, "shared", "texts.js"), "utf8");
 
 /** Lets pending promises and stream reads settle. */
@@ -465,6 +466,8 @@ function loadBridge({
   const editorModeButtons = Object.assign(new Element("div"), { id: "editorModeButtons" });
   /** pdf.js's Pencil, after which the eraser goes, and its button. */
   const pencil = Object.assign(new Element("div"), { id: "editorInk" });
+  /** pdf.js's Text, which PDFLion's own text tool follows, and hides. */
+  const freeText = Object.assign(new Element("div"), { id: "editorFreeText" });
   const pencilButton = Object.assign(new Element("button"), { id: "editorInkButton" });
   /**
    * What the option boxes of Highlight, Text and Pencil hold, by the name in
@@ -523,6 +526,7 @@ function loadBridge({
     toolbar: /** @type {Element[]} */ ([
       sidebarButton,
       editorModeButtons,
+      freeText,
       pencil,
       separator,
       ...(host.share ? [downloadButton] : []),
@@ -1014,6 +1018,7 @@ function loadBridge({
   page.navigator ??= { languages: ["en-US"] };
   vm.runInNewContext(GEOMETRY, page, { filename: "geometry.js" });
   vm.runInNewContext(BACKGROUNDS, page, { filename: "backgrounds.js" });
+  vm.runInNewContext(RICH_TEXT, page, { filename: "richtext.js" });
   vm.runInNewContext(TEXTS, page, { filename: "texts.js" });
   vm.runInNewContext(BRIDGE, page, { filename: "bridge.js" });
 
@@ -2996,10 +3001,12 @@ describe("bridge.js Save as Favourite", () => {
 
   const pencil = { tool: "ink", color: "#1e66f5", thickness: 5, opacity: 0.35 };
 
-  it("goes at the end of the option boxes of Highlight, Text and Pencil, outlined", async () => {
+  it("goes at the end of the option boxes of Highlight and Pencil, outlined", async () => {
     const bridge = loadBridge();
     await bridge.load();
-    for (const name of /** @type {const} */ (["Highlight", "FreeText", "Ink"])) {
+    // PDFLion's text tool saves it from its box's bar.
+    assert.equal(buttonOf(bridge, "FreeText"), undefined);
+    for (const name of /** @type {const} */ (["Highlight", "Ink"])) {
       const button = buttonOf(bridge, name);
       assert.equal(button.id, `pdflionSave${name}Favourite`);
       assert.equal(button.type, "button");
@@ -3026,15 +3033,12 @@ describe("bridge.js Save as Favourite", () => {
     bridge.document.highlightColor = "#53FFBC";
 
     assert.equal(await save(bridge, "Ink"), "Saved");
-    const text = { tool: "freetext", color: "#e64553", size: 24 };
-    assert.equal(await save(bridge, "FreeText"), "Saved");
     // pdf.js's swatches have upper-case colours.
     const highlight = { tool: "highlight", color: "#53ffbc", thickness: 16 };
     assert.equal(await save(bridge, "Highlight"), "Saved");
     assert.deepEqual(bridge.pdflion.storedToolSettings, [
       { favourites: [kept, pencil] },
-      { favourites: [kept, pencil, text] },
-      { favourites: [kept, pencil, text, highlight] },
+      { favourites: [kept, pencil, highlight] },
     ]);
 
     // Main sends every tab the favourites after each change, from any tab.
@@ -3307,16 +3311,17 @@ describe("bridge.js favourites in the toolbar", () => {
     pencilButton.listeners.click();
     assert.ok(!dispatched.slice(from).some(([name]) => name === "switchannotationeditormode"));
 
+    // Text is PDFLion's own tool, in pdf.js's ink mode, which keeps the
+    // settings for the text it adds.
     from = dispatched.length;
     textButton.listeners.click();
     assert.deepEqual(
       plain(dispatched.slice(from)).filter(([name]) => name.startsWith("switch")),
-      [
-        ["switchannotationeditormode", { source: null, mode: 3 }],
-        ["switchannotationeditorparams", { source: null, type: 12, value: "#e64553" }],
-        ["switchannotationeditorparams", { source: null, type: 11, value: 24 }],
-      ],
+      [],
+      "Pencil's ink mode stays",
     );
+    const tool = bridge.toolbar.find((element) => element.id === "pdflionEditorText");
+    assert.equal(tool?.children[0].attributes["aria-pressed"], "true");
   });
 
   it("stop the eraser for a Pencil favourite, whose ink mode stays", async () => {
@@ -3436,15 +3441,14 @@ describe("bridge.js favourites in the toolbar", () => {
     pencilButton.listeners.click();
     assert.deepEqual(shown("Ink"), { on: true, expanded: "false", open: false });
 
+    // PDFLion's text tool has no option box, and pdf.js's stays closed.
     textButton.listeners.click();
-    assert.deepEqual(shown("FreeText"), { on: true, expanded: "false", open: false });
-    assert.deepEqual(shown("Ink"), { on: false, expanded: "false", open: false });
+    assert.deepEqual(shown("FreeText"), { on: false, expanded: "false", open: false });
 
     // pdf.js's own tool buttons still open it, also the last favourite's tool.
+    bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 0 });
     bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 15 });
     assert.deepEqual(shown("Ink"), { on: true, expanded: "true", open: true });
-    bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 3 });
-    assert.deepEqual(shown("FreeText"), { on: true, expanded: "true", open: true });
   });
 
   /**

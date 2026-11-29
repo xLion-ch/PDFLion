@@ -162,6 +162,28 @@
    */
   const EDITOR_STAMP = 13;
 
+  /** `Node.ELEMENT_NODE` and `Node.TEXT_NODE`. */
+  const ELEMENT_NODE = 1;
+  const TEXT_NODE = 3;
+
+  /** PDFLion's text box, open on a page. */
+  const TEXT_BOX = ".pdflionTextBox";
+
+  /** A new text box's width, its least, and its least room from the page's right edge, in points. */
+  const TEXT_WIDTH = 200;
+  const TEXT_MIN_WIDTH = 24;
+  const TEXT_MARGIN = 8;
+
+  /**
+   * A text box's annotation flags: Print, Locked and LockedContents, which
+   * keep pdf.js from making it one of its own text boxes (`noHTML` in
+   * src/core/annotation.js).
+   */
+  const TEXT_FLAGS = 4 | 128 | 512;
+
+  /** The key of a text box's annotation that holds its model, to edit it again. */
+  const TEXT_KEY = "PDFLionText";
+
   /**
    * How long, in ms, a paste waits for pdf.js to switch tools, which waits
    * for the pages in view to render again when it starts from none.
@@ -575,7 +597,7 @@
    * drawings, highlights, text boxes and images within a rectangle, and the
    * screenshot tool, which copies a rectangle of a page as an image. Like
    * the eraser, they work in pdf.js's ink mode: see startAreaTool().
-   * @typedef {"select" | "screenshot"} AreaToolName
+   * @typedef {"select" | "screenshot" | "text"} AreaToolName
    */
 
   /** @type {AreaToolName | null} the one that's on */
@@ -921,6 +943,7 @@
     if (erasing) return `Eraser (${eraser.mode}, ${eraser.size} pt)`;
     if (areaTool === "select") return "Select";
     if (areaTool === "screenshot") return "Screenshot";
+    if (areaTool === "text") return "Text";
     const mode = app.pdfViewer?.annotationEditorMode;
     return TOOL_NAMES[mode] ?? `mode ${mode}`;
   }
@@ -1271,6 +1294,8 @@
     pageButtons = [addInsertButton(app), ...addOverviewTools(app)].filter((button) => !!button);
     eraserTool = addEraserTool(app);
     areaButtons = addAreaTools(app);
+    const textButton = addTextTool(app);
+    if (areaButtons && textButton) areaButtons.text = textButton;
     hideStampTool();
     addSaveFavouriteButtons();
     favouritesBar = addFavouritesBar();
@@ -1300,6 +1325,7 @@
       // After the overview's, whose Esc comes first.
       followEraser(app);
       followAreaTools(app);
+      followTextBoxes(app);
       followPageMenu(app);
       followImageDrops(app);
       followPen(app);
@@ -1514,7 +1540,7 @@
    */
   function updateEdited(app) {
     const wasEdited = edited;
-    edited = storageEdited || reopenedEdited || hasPageChanges(app);
+    edited = storageEdited || reopenedEdited || hasPageChanges(app) || textBoxEdited;
     if (edited !== wasEdited) logAction("Edited", edited ? "yes" : "no");
     window.pdflion.setEdited(edited);
     if (autosaves) scheduleAutosave(app);
@@ -1587,6 +1613,9 @@
    */
   async function save(app, write) {
     const as = write === window.pdflion.saveAs && !autosaves ? "Save As" : "Save";
+    // An open text box goes into the document first.
+    if (textBox) await closeTextBox(app);
+    else await textSaved;
     if (busy) {
       logAction(as, "not now, busy");
       return false;
@@ -2509,7 +2538,7 @@
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
       // Not in the middle of a stroke, which saving would end.
-      const later = (hasPageChanges(app) && isUndoBarShown()) || isDrawing();
+      const later = (hasPageChanges(app) && isUndoBarShown()) || isDrawing() || textBox !== null;
       if (later) scheduleAutosave(app);
       else saveNow(app);
     }, delay);
@@ -2951,7 +2980,7 @@
    * change goes after its bytes, which stay as they were.
    *
    * @param {Uint8Array} bytes
-   * @param {(document: any, lib: any) => void} change given a PDFDocument,
+   * @param {(document: any, lib: any) => unknown} change given a PDFDocument,
    *   and @cantoo/pdf-lib itself
    * @returns {Promise<Uint8Array>} the changed document
    */
@@ -2963,7 +2992,7 @@
       forIncrementalUpdate: true,
       updateMetadata: false,
     });
-    change(document, lib);
+    await change(document, lib);
     return document.save();
   }
 
@@ -2980,7 +3009,7 @@
    *   selection: the pages to check in the thumbnails afterwards
    * @returns {Promise<boolean>} whether the document changed
    */
-  async function changeDocument(app, page, change, { minPages = 1, selection = [] } = {}) {
+  async function changeDocument(app, page, change, { minPages = 1, selection = [], bookmark = null } = {}) {
     const wasEdited = edited;
     // A failed open() forgets them.
     const { url, _docFilename: filename, page: pageBefore } = app;
@@ -2998,7 +3027,7 @@
       return false;
     }
     try {
-      await reopen(app, changed, { page, url, filename, selection });
+      await reopen(app, changed, { page, url, filename, selection, bookmark });
       const { numPages } = app.pdfDocument;
       if (numPages < minPages) throw new Error(`The changed document has ${numPages} pages`);
       logAction("Page change", `done, ${numPages} pages`);
@@ -3032,7 +3061,7 @@
   async function reopen(
     app,
     bytes,
-    { page, url, filename, edited: isEdited = true, selection = [] },
+    { page, url, filename, edited: isEdited = true, selection = [], bookmark = null },
   ) {
     const { eventBus, pdfViewer, viewsManager } = app;
     const { currentScaleValue, pagesRotation, scrollMode, spreadMode } = pdfViewer;
@@ -3057,7 +3086,7 @@
       ]);
       // setInitialView() shows these, and applies them again once every page
       // has loaded.
-      app.initialBookmark = `page=${page}&zoom=${zoomParameter(currentScaleValue)}`;
+      app.initialBookmark = bookmark ?? `page=${page}&zoom=${zoomParameter(currentScaleValue)}`;
       app.initialRotation = pagesRotation;
       await app.open({ data: bytes, filename });
       documentSize = bytes.length;
@@ -4774,6 +4803,1104 @@
   }
 
   /**
+   * A text box of PDFLion's, open for editing on a page: its place and size
+   * in PDF coordinates, and its elements in the page's editing layer.
+   *
+   * @typedef {object} TextBox
+   * @property {number} pageIndex the page shown
+   * @property {number} x its left, in PDF coordinates
+   * @property {number} top its top
+   * @property {number} width in points
+   * @property {number} minHeight in points: it's at least as high as its text
+   * @property {string} name the annotation's NM, which it keeps
+   * @property {string | null} replacing the NM of the annotation it edits
+   * @property {string | null} original the box as it was opened, as saved
+   * @property {HTMLElement} root
+   * @property {HTMLElement} content the contenteditable
+   * @property {HTMLElement} bar the formatting buttons
+   */
+
+  /** @type {TextBox | null} */
+  let textBox = null;
+
+  /** Settles once the text box last closed is saved, or wasn't. */
+  let textSaved = Promise.resolve();
+
+  /** Whether the open text box has text the document doesn't have yet. */
+  let textBoxEdited = false;
+
+  /** The colour and size new text starts in, as last chosen. */
+  const textStyle = { color: "#000000", size: 12 };
+
+  /**
+   * PDFLion's text boxes in the document as loaded, by their page in it,
+   * read with @cantoo/pdf-lib once the text tool goes on, so that a tap on
+   * one opens it at once, in the tap, as iPadOS shows its keyboard then.
+   * @type {{ pdfDocument: any, pages: Map<number, SavedTextBox[]> | null, ready: Promise<void> } | null}
+   */
+  let textIndex = null;
+
+  /**
+   * @typedef {object} SavedTextBox
+   * @property {string} name its NM
+   * @property {number[]} rect x1, y1, x2, y2
+   * @property {any} model
+   * @property {number} width
+   * @property {number} minHeight
+   */
+
+  /**
+   * Adds PDFLion's text tool in place of pdf.js's, which overrides.css hides:
+   * pdf.js's text boxes hold plain text in one size and colour, sized to it.
+   *
+   * @param {any} app
+   * @returns {HTMLButtonElement | null}
+   */
+  function addTextTool(app) {
+    const freeText = document.getElementById("editorFreeText");
+    if (!freeText) return null;
+    freeText.hidden = true;
+    const button = makeButton("pdflionEditorTextButton", "toolbarButton", t("textTool"));
+    button.disabled = true;
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => toggleAreaTool(app, "text"));
+    freeText.after(
+      createElement("div", { id: "pdflionEditorText", className: "toolbarButtonWithContainer" }, button),
+    );
+    return button;
+  }
+
+  /**
+   * Follows what the text tool needs: a click on a page opens a text box,
+   * a press elsewhere closes the open one, which saves it, and zooming,
+   * turning and rendering place it again.
+   *
+   * @param {any} app
+   */
+  function followTextBoxes(app) {
+    const container = document.getElementById("viewerContainer");
+    if (!container) return;
+    /** @type {{ pointerId: number, x: number, y: number, place: Place } | null} */
+    let tap = null;
+    // Before pdf.js's and the select tool's, as the area tools' presses.
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        tap = null;
+        if (textBox && !targetIn(event, TEXT_BOX) && !targetIn(event, ".pdflionTextMenu")) {
+          // A press elsewhere ends the box, and only that, on the pages.
+          const onPage = targetIn(event, PAGE);
+          closeTextBox(app);
+          if (onPage && areaTool === "text") {
+            event.stopPropagation();
+            event.preventDefault();
+          }
+          return;
+        }
+        if (areaTool !== "text" || event.button !== 0 || targetIn(event, TEXT_BOX)) return;
+        if (!targetIn(event, PAGE) || isFingerKeptOff(app, event)) return;
+        const place = placeOf(app, event);
+        if (!place) return;
+        event.stopPropagation();
+        event.preventDefault();
+        tap = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, place };
+      },
+      true,
+    );
+    // The box opens in the click, where iPadOS shows the keyboard for it.
+    window.addEventListener(
+      "click",
+      (event) => {
+        const pressed = tap;
+        tap = null;
+        if (!pressed || areaTool !== "text" || textBox) return;
+        if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > CLICK_SLOP) return;
+        event.stopPropagation();
+        indexTextBoxes(app);
+        openTextAt(app, pressed.place);
+        if (textIndex?.pages) return;
+        // Just after a save, the boxes are still being read. The box opens
+        // in the tap all the same, where iPadOS shows the keyboard, and
+        // becomes the saved one there, if there is one, once they're read.
+        const opened = textBox;
+        textIndex?.ready.then(() => {
+          const saved = textBoxAt(app, pressed.place);
+          if (saved && opened && textBox === opened && !textBoxEdited) adoptSavedBox(app, opened, saved);
+        });
+      },
+      true,
+    );
+    for (const name of ["scalechanging", "rotationchanging", "pagerendered"]) {
+      app.eventBus.on(name, () => requestAnimationFrame(() => placeTextBox(app)));
+    }
+    document.addEventListener("selectionchange", () => showTextState());
+  }
+
+  /**
+   * Opens the text box a place has, or a new one there, for a tap.
+   *
+   * @param {any} app
+   * @param {Place} place
+   */
+  function openTextAt(app, place) {
+    const saved = textBoxAt(app, place);
+    if (saved) {
+      const [x1, , , y2] = saved.rect;
+      openTextBox(app, {
+        pageIndex: place.pageIndex,
+        x: x1,
+        top: y2,
+        width: saved.width,
+        minHeight: saved.minHeight,
+        model: saved.model,
+        name: saved.name,
+        replacing: saved.name,
+      });
+      return;
+    }
+    const view = app.pdfViewer.getPageView(place.pageIndex);
+    const [, , right] = view.pdfPage.view;
+    const [x, top] = place.point;
+    const room = right - x - TEXT_MARGIN;
+    openTextBox(app, {
+      pageIndex: place.pageIndex,
+      x,
+      top,
+      width: Math.max(Math.min(TEXT_WIDTH, room), TEXT_MIN_WIDTH),
+      minHeight: 0,
+      model: { blocks: [{ list: null, runs: [{ ...textStyle, text: "" }] }] },
+      name: `pdflion-${crypto.randomUUID()}`,
+      replacing: null,
+    });
+  }
+
+  /**
+   * @returns {Favourite} the text tool with the colour and size of the text
+   *   at the open box's caret, or those new text starts in
+   */
+  function textFavourite() {
+    const node = document.getSelection()?.anchorNode;
+    const element = node?.nodeType === ELEMENT_NODE ? /** @type {Element} */ (node) : node?.parentElement;
+    if (textBox && element && textBox.content.contains(element)) {
+      const { color, size } = styleOf(element, textBox.content);
+      return { tool: "freetext", color, size };
+    }
+    return { tool: "freetext", color: textStyle.color, size: textStyle.size };
+  }
+
+  /**
+   * Makes a new box that's still empty the saved one it was opened over,
+   * with its text, place and size, keeping the focus and the keyboard.
+   *
+   * @param {any} app
+   * @param {TextBox} box
+   * @param {SavedTextBox} saved
+   */
+  function adoptSavedBox(app, box, saved) {
+    const [x1, , , y2] = saved.rect;
+    Object.assign(box, {
+      x: x1,
+      top: y2,
+      width: saved.width,
+      minHeight: saved.minHeight,
+      name: saved.name,
+      replacing: saved.name,
+      original: JSON.stringify({ model: saved.model, x: x1, top: y2, width: saved.width, minHeight: saved.minHeight }),
+    });
+    box.root.classList.add("pdflionReplacing");
+    showTextModel(box.content, saved.model);
+    placeTextBox(app);
+    const range = document.createRange();
+    range.selectNodeContents(box.content);
+    range.collapse(false);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    showTextState();
+  }
+
+  /**
+   * @param {any} app
+   * @param {Place} place
+   * @returns {SavedTextBox | null} the text box of PDFLion's at the place, the
+   *   one on top
+   */
+  function textBoxAt(app, place) {
+    const pages = textIndex?.pdfDocument === app.pdfDocument ? textIndex?.pages : null;
+    if (!pages) return null;
+    // While pages are moved, copied or deleted, the document's order differs.
+    const mapping = hasPageChanges(app) ? app.pdfDocument.pagesMapper.getMapping() : null;
+    const page = mapping ? mapping[place.pageIndex] - 1 : place.pageIndex;
+    const [x, y] = place.point;
+    const boxes = pages.get(page) ?? [];
+    return [...boxes].reverse().find(({ rect: [x1, y1, x2, y2] }) => x >= x1 && x <= x2 && y >= y1 && y <= y2) ?? null;
+  }
+
+  /**
+   * Reads PDFLion's text boxes from the document as loaded, once for each
+   * document, in the background.
+   *
+   * @param {any} app
+   */
+  function indexTextBoxes(app) {
+    const { pdfDocument } = app;
+    if (!pdfDocument || textIndex?.pdfDocument === pdfDocument) return;
+    const index = {
+      pdfDocument,
+      pages: /** @type {Map<number, SavedTextBox[]> | null} */ (null),
+      ready: Promise.resolve(),
+    };
+    textIndex = index;
+    index.ready = (async () => {
+      const lib = await loadPdfLib();
+      const document = await lib.PDFDocument.load(await pdfDocument.getData(), {
+        updateMetadata: false,
+        ignoreEncryption: true,
+      });
+      /** @type {Map<number, SavedTextBox[]>} */
+      const pages = new Map();
+      document.getPages().forEach((/** @type {any} */ page, /** @type {number} */ number) => {
+        for (const dict of annotationsOf(page, lib)) {
+          const saved = savedTextBox(dict, lib);
+          if (!saved) continue;
+          if (!pages.has(number)) pages.set(number, []);
+          pages.get(number)?.push(saved);
+        }
+      });
+      index.pages = pages;
+    })().catch((error) => {
+      console.warn("Couldn't read the text boxes:", error);
+      index.pages = new Map();
+    });
+  }
+
+  /**
+   * @param {any} page a PDFPage of @cantoo/pdf-lib
+   * @param {any} lib
+   * @returns {any[]} its annotations' dictionaries
+   */
+  function annotationsOf(page, lib) {
+    const annots = page.node.Annots();
+    if (!annots) return [];
+    const dicts = [];
+    for (let i = 0; i < annots.size(); i++) {
+      const dict = page.doc.context.lookup(annots.get(i));
+      if (dict instanceof lib.PDFDict) dicts.push(dict);
+    }
+    return dicts;
+  }
+
+  /**
+   * @param {any} dict an annotation's dictionary
+   * @param {any} lib
+   * @returns {SavedTextBox | null} PDFLion's text box it is, if it is one
+   */
+  function savedTextBox(dict, lib) {
+    const data = dict.get(lib.PDFName.of(TEXT_KEY));
+    const name = dict.get(lib.PDFName.of("NM"));
+    const rect = dict.get(lib.PDFName.of("Rect"));
+    if (!data?.decodeText || !name?.decodeText || !(rect instanceof lib.PDFArray)) return null;
+    try {
+      const parsed = JSON.parse(data.decodeText());
+      const numbers = rect.asArray().map((/** @type {any} */ value) => value.asNumber?.());
+      if (numbers.length !== 4 || numbers.some((value) => !Number.isFinite(value))) return null;
+      const [x1, y1, x2, y2] = numbers;
+      return {
+        name: name.decodeText(),
+        rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
+        model: window.PDFLionRichText.normalize(parsed.model),
+        width: Number(parsed.width) > 0 ? Number(parsed.width) : Math.abs(x2 - x1),
+        minHeight: Number(parsed.minHeight) >= 0 ? Number(parsed.minHeight) : 0,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Opens a text box on a page, with its formatting buttons, and puts the
+   * caret at the end of its text.
+   *
+   * @param {any} app
+   * @param {{ pageIndex: number, x: number, top: number, width: number, minHeight: number,
+   *   model: any, name: string, replacing: string | null }} options
+   */
+  function openTextBox(app, { pageIndex, x, top, width, minHeight, model, name, replacing }) {
+    const layer = uiManager(app)?.getLayer(pageIndex)?.div;
+    if (!layer) return;
+    const RichText = window.PDFLionRichText;
+    const normal = RichText.normalize(model);
+    const content = createElement("div", {
+      className: "pdflionTextContent",
+      contentEditable: "true",
+      spellcheck: true,
+    });
+    content.setAttribute("role", "textbox");
+    content.setAttribute("aria-multiline", "true");
+    content.setAttribute("aria-label", t("textTool"));
+    showTextModel(content, normal);
+    const handles = ["n", "ne", "e", "se", "s", "sw", "w", "nw"].map((edge) => {
+      const handle = createElement("div", { className: "pdflionTextHandle", ariaHidden: "true" });
+      handle.dataset.edge = edge;
+      return handle;
+    });
+    const bar = addTextBar(app);
+    const root = createElement(
+      "div",
+      { className: `pdflionTextBox${replacing ? " pdflionReplacing" : ""}` },
+      content,
+      ...handles,
+      bar,
+    );
+    layer.append(root);
+    textBox = {
+      pageIndex,
+      x,
+      top,
+      width,
+      minHeight,
+      name,
+      replacing,
+      original: replacing ? JSON.stringify({ model: normal, x, top, width, minHeight }) : null,
+      root,
+      content,
+      bar,
+    };
+    textBoxEdited = false;
+    followTextBox(app, textBox, handles);
+    placeTextBox(app);
+    content.focus({ preventScroll: true });
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    range.collapse(false);
+    document.getSelection()?.removeAllRanges();
+    document.getSelection()?.addRange(range);
+    showTextState();
+    logAction("Text box", replacing ? "opened" : "new");
+  }
+
+  /**
+   * Follows the open box: typing, pasting, which takes plain text, copying,
+   * which is the browser's rather than pdf.js's, its handles, which resize
+   * it, and its frame, which moves it.
+   *
+   * @param {any} app
+   * @param {TextBox} box
+   * @param {HTMLElement[]} handles
+   */
+  function followTextBox(app, box, handles) {
+    const { root, content } = box;
+    content.addEventListener("input", () => {
+      if (!textBoxEdited) {
+        textBoxEdited = true;
+        updateEdited(app);
+      }
+      placeTextBox(app);
+    });
+    content.addEventListener("paste", (event) => {
+      // pdf.js's paste on document would take it, and HTML from elsewhere
+      // would bring styles the box can't save.
+      event.preventDefault();
+      event.stopPropagation();
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      if (text) document.execCommand("insertText", false, text);
+    });
+    for (const type of ["copy", "cut"]) {
+      // pdf.js's copy on document would copy its selected editors instead.
+      content.addEventListener(type, (event) => event.stopPropagation());
+    }
+    content.addEventListener("keydown", (event) => {
+      // pdf.js's editor shortcuts on window would take Space and Enter, to
+      // add one of its editors, and the arrows, to move them.
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeTextBox(app);
+      }
+    });
+    for (const handle of handles) {
+      handle.addEventListener("pointerdown", (event) => dragTextBox(app, box, event, handle.dataset.edge ?? ""));
+    }
+    root.addEventListener("pointerdown", (event) => {
+      if (event.target === root) dragTextBox(app, box, event, "move");
+    });
+  }
+
+  /**
+   * Resizes the box by an edge or a corner, or moves it by its frame, as
+   * the pointer drags, kept on the page and at least TEXT_MIN_WIDTH wide.
+   *
+   * @param {any} app
+   * @param {TextBox} box
+   * @param {PointerEvent} down
+   * @param {string} edge n, ne, e, se, s, sw, w, nw, or move
+   */
+  function dragTextBox(app, box, down, edge) {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    down.stopPropagation();
+    const layer = box.root.parentElement;
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!layer || !view?.pdfPage) return;
+    const [left, bottom, right, top] = view.pdfPage.view;
+    const scale = layer.offsetWidth / (right - left);
+    const [startX, startY] = layerPoint(layer, down);
+    const start = { x: box.x, top: box.top, width: box.width, height: box.content.offsetHeight };
+    const listening = new AbortController();
+    const { signal } = listening;
+    window.addEventListener(
+      "pointermove",
+      (move) => {
+        if (move.pointerId !== down.pointerId) return;
+        const [atX, atY] = layerPoint(layer, move);
+        // In points, down the page as positive.
+        const dx = (atX - startX) / scale;
+        const dy = (atY - startY) / scale;
+        if (edge === "move") {
+          box.x = Math.min(Math.max(start.x + dx, left), right - start.width);
+          box.top = Math.max(Math.min(start.top - dy, top), bottom + start.height);
+        } else {
+          if (edge.includes("e")) box.width = Math.min(Math.max(start.width + dx, TEXT_MIN_WIDTH), right - start.x);
+          if (edge.includes("w")) {
+            const width = Math.min(Math.max(start.width - dx, TEXT_MIN_WIDTH), start.x + start.width - left);
+            box.x = start.x + start.width - width;
+            box.width = width;
+          }
+          if (edge.includes("s")) box.minHeight = Math.max(start.height + dy, 0);
+          if (edge.includes("n")) {
+            const height = Math.max(start.height - dy, 0);
+            box.top = Math.min(start.top - start.height + height, top);
+            box.minHeight = box.top - (start.top - start.height);
+          }
+        }
+        textBoxEdited = true;
+        placeTextBox(app);
+      },
+      { signal, capture: true },
+    );
+    const end = (/** @type {PointerEvent} */ up) => {
+      if (up.pointerId !== down.pointerId) return;
+      listening.abort();
+      updateEdited(app);
+      box.content.focus({ preventScroll: true });
+    };
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(type, /** @type {EventListener} */ (end), { signal, capture: true });
+    }
+  }
+
+  /**
+   * Places the open box on its page, in percent of the page, and scales its
+   * text, laid out in points, to the page's zoom. It goes back into the
+   * page's editing layer if pdf.js made the layer anew.
+   *
+   * @param {any} app
+   */
+  function placeTextBox(app) {
+    const box = textBox;
+    if (!box) return;
+    const layer = uiManager(app)?.getLayer(box.pageIndex)?.div;
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!layer || !view?.pdfPage) return;
+    if (box.root.parentElement !== layer) layer.append(box.root);
+    const [left, , right, top] = view.pdfPage.view;
+    const [, bottom] = view.pdfPage.view;
+    const [width, height] = [right - left, top - bottom];
+    const scale = layer.offsetWidth / width || 1;
+    const { root, content } = box;
+    setStyles(content, {
+      width: `${box.width}px`,
+      minHeight: `${box.minHeight}px`,
+      transform: `scale(${scale})`,
+    });
+    setStyles(root, {
+      left: `${(100 * (box.x - left)) / width}%`,
+      top: `${(100 * (top - box.top)) / height}%`,
+      width: `${box.width * scale}px`,
+      height: `${content.offsetHeight * scale}px`,
+    });
+  }
+
+  /**
+   * Sets the styles that differ, so that the box's contenteditable keeps the
+   * browser's styles for what's typed next, which a change to it ends.
+   *
+   * @param {HTMLElement} element
+   * @param {Record<string, string>} styles
+   */
+  function setStyles(element, styles) {
+    for (const [name, value] of Object.entries(styles)) {
+      const style = /** @type {any} */ (element.style);
+      if (style[name] !== value) style[name] = value;
+    }
+  }
+
+  /**
+   * Closes the open box, and saves it in the document, as an annotation of
+   * PDFLion's, if it changed: an empty one goes, and so does the annotation
+   * it was opened from.
+   *
+   * @param {any} app
+   * @returns {Promise<void>} once it's saved, or wasn't
+   */
+  function closeTextBox(app) {
+    const box = textBox;
+    if (!box) return textSaved;
+    textBox = null;
+    closeTextMenus();
+    const RichText = window.PDFLionRichText;
+    const model = RichText.withoutCarets(readTextModel(box.content));
+    const { x, top, width } = box;
+    const minHeight = Math.min(box.minHeight, Math.max(box.content.offsetHeight, 0));
+    box.root.remove();
+    textBoxEdited = false;
+    const json = JSON.stringify({ model, x, top, width, minHeight: box.minHeight });
+    const empty = RichText.isEmpty(model);
+    if (json === box.original || (empty && !box.replacing)) {
+      updateEdited(app);
+      logAction("Text box", "closed, unchanged");
+      return textSaved;
+    }
+    const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight) };
+    textSaved = textSaved.then(async () => {
+      while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
+      const changed = await runPageChange(app, () =>
+        changeDocument(
+          app,
+          app.page,
+          (bytes) =>
+            updateDocument(bytes, (document, lib) =>
+              writeTextBox(document, lib, box.pageIndex, box, empty ? null : model, geometry),
+            ),
+          { bookmark: app.pdfViewer._location?.pdfOpenParams?.replace(/^#/, "") },
+        ),
+      );
+      logAction("Text box", changed ? (empty ? "removed" : "saved") : "not saved");
+      updateEdited(app);
+    });
+    return textSaved;
+  }
+
+  /**
+   * Writes a text box into a page as a FreeText annotation, replacing the
+   * one it was opened from, if any: its appearance stream draws the text in
+   * the standard fonts, RC has it as rich text and Contents as plain text,
+   * for other apps, and TEXT_KEY has the model, to edit it again. It's
+   * locked, and locked contents, so that pdf.js never makes it one of its
+   * own text boxes, which hold plain text, and draws it as it's saved.
+   *
+   * @param {any} document the PDFDocument
+   * @param {any} lib @cantoo/pdf-lib
+   * @param {number} pageIndex
+   * @param {TextBox} box
+   * @param {any} model null to remove the box
+   * @param {{ x: number, top: number, width: number, minHeight: number }} geometry
+   */
+  async function writeTextBox(document, lib, pageIndex, box, model, geometry) {
+    const RichText = window.PDFLionRichText;
+    const page = document.getPage(pageIndex);
+    const { context } = document;
+    if (box.replacing) {
+      const annots = page.node.Annots();
+      for (let i = (annots?.size() ?? 0) - 1; i >= 0; i--) {
+        const dict = context.lookup(annots.get(i));
+        const name = dict instanceof lib.PDFDict ? dict.get(lib.PDFName.of("NM")) : null;
+        if (name?.decodeText?.() === box.replacing && dict.get(lib.PDFName.of(TEXT_KEY))) annots.remove(i);
+      }
+    }
+    if (!model) return;
+    /** @type {Record<string, any>} */
+    const fonts = {};
+    for (const name of Object.values(RichText.FONTS)) fonts[name] = await document.embedFont(name);
+    // The standard fonts draw WinAnsi's characters alone.
+    const drawable = new Set(fonts[RichText.FONTS.regular].getCharacterSet());
+    const text = (/** @type {string} */ value) =>
+      [...value].map((c) => (drawable.has(c.codePointAt(0) ?? 0) || /\s/.test(c) ? c : "?")).join("");
+    const shown = RichText.normalize({
+      blocks: model.blocks.map((/** @type {any} */ block) => ({
+        ...block,
+        runs: block.runs.map((/** @type {any} */ run) => ({ ...run, text: text(run.text) })),
+      })),
+    });
+    const measure = (/** @type {string} */ value, /** @type {string} */ font, /** @type {number} */ size) =>
+      fonts[font].widthOfTextAtSize(value, size);
+    const laid = RichText.layout(shown, geometry.width, measure);
+    const height = Math.max(geometry.minHeight, laid.height, 1);
+    /** @type {Record<string, string>} */
+    const names = {};
+    /** @type {Record<string, any>} */
+    const resources = {};
+    Object.values(RichText.FONTS).forEach((font, i) => {
+      names[font] = `PLF${i}`;
+      resources[`PLF${i}`] = fonts[font].ref;
+    });
+    const operators = RichText.contentStream(
+      laid,
+      height,
+      (/** @type {string} */ value, /** @type {string} */ font) => fonts[font].encodeText(value).toString(),
+      names,
+    );
+    const appearance = context.flateStream(operators, {
+      Type: "XObject",
+      Subtype: "Form",
+      BBox: [0, 0, geometry.width, height],
+      Resources: { Font: resources },
+    });
+    const { x, top, width } = geometry;
+    const annotation = context.obj({
+      Type: "Annot",
+      Subtype: "FreeText",
+      Rect: [x, top - height, x + width, top],
+      F: TEXT_FLAGS,
+      NM: lib.PDFHexString.fromText(box.name),
+      M: lib.PDFString.fromDate(new Date()),
+      Contents: lib.PDFHexString.fromText(RichText.plainText(shown)),
+      DA: lib.PDFString.of(`/Helv ${RichText.DEFAULT_SIZE} Tf 0 g`),
+      // ASCII, as richTextXhtml() writes it.
+      RC: lib.PDFHexString.of(
+        [...RichText.richTextXhtml(shown)].map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join(""),
+      ),
+      Border: [0, 0, 0],
+      AP: { N: context.register(appearance) },
+      [TEXT_KEY]: lib.PDFHexString.fromText(JSON.stringify({ version: 1, model: shown, ...geometry })),
+    });
+    page.node.addAnnot(context.register(annotation));
+  }
+
+  /**
+   * The box's text read as a model: a block for each paragraph, line and
+   * list item, of runs in the styles the browser shows them in, where a
+   * pixel stands for a point. With it, where each text node and each block's
+   * element is in it, to map the selection onto it.
+   *
+   * @typedef {object} ReadText
+   * @property {any} model
+   * @property {{ node: Text, block: number, offset: number }[]} texts in order
+   * @property {Map<Element, number>} blocks each block's element, and the box's own
+   */
+
+  /**
+   * @param {HTMLElement} content
+   * @returns {ReadText}
+   */
+  function readText(content) {
+    /** @type {{ list: "bullet" | "number" | null, runs: any[] }[]} */
+    const blocks = [];
+    /** @type {ReadText["texts"]} */
+    const texts = [];
+    /** @type {Map<Element, number>} */
+    const elements = new Map();
+    /** @type {{ list: "bullet" | "number" | null, runs: any[], length: number } | null} */
+    let current = null;
+    /** @param {"bullet" | "number" | null} list @param {Element} element */
+    const start = (list, element) => {
+      current = { list, runs: [{ ...styleOf(element, content), text: "" }], length: 0 };
+      blocks.push(current);
+      if (!elements.has(element)) elements.set(element, blocks.length - 1);
+      return current;
+    };
+    /** @param {Node} node @param {"bullet" | "number" | null} list */
+    const walk = (node, list) => {
+      for (const child of node.childNodes) {
+        if (child.nodeType === TEXT_NODE) {
+          const parent = /** @type {Element} */ (child.parentElement);
+          const block = current ?? start(list, parent);
+          const text = child.textContent ?? "";
+          texts.push({ node: /** @type {Text} */ (child), block: blocks.length - 1, offset: block.length });
+          block.runs.push({ ...styleOf(parent, content), text });
+          block.length += text.length;
+          continue;
+        }
+        if (!(child instanceof Element)) continue;
+        const tag = child.tagName;
+        if (tag === "BR") {
+          // A line break, but for the one that holds an empty line open.
+          if (child.nextSibling) start(list, /** @type {Element} */ (child.parentElement));
+          else current ??= start(list, /** @type {Element} */ (child.parentElement));
+        } else if (tag === "UL" || tag === "OL") {
+          current = null;
+          walk(child, tag === "UL" ? "bullet" : "number");
+          current = null;
+        } else if (tag === "LI" || tag === "DIV" || tag === "P") {
+          start(tag === "LI" ? list : null, child);
+          walk(child, list);
+          current = null;
+        } else {
+          walk(child, list);
+        }
+      }
+    };
+    walk(content, null);
+    if (blocks.length === 0) start(null, content);
+    return {
+      model: { blocks: blocks.map(({ list, runs }) => ({ list, runs })) },
+      texts,
+      blocks: elements,
+    };
+  }
+
+  /**
+   * @param {HTMLElement} content
+   * @returns {any} the box's text as a model
+   */
+  function readTextModel(content) {
+    return readText(content).model;
+  }
+
+  /**
+   * Where a place of the DOM is in the box's model.
+   *
+   * @param {HTMLElement} content
+   * @param {ReadText} read
+   * @param {Node} node
+   * @param {number} offset
+   * @returns {{ block: number, offset: number }}
+   */
+  function positionOf(content, read, node, offset) {
+    const text = read.texts.find((entry) => entry.node === node);
+    if (text) return { block: text.block, offset: text.offset + offset };
+    const range = document.createRange();
+    range.setStart(node, offset);
+    // The block the place is in: the nearest block element with a place.
+    let element = node instanceof Element ? node : node.parentElement;
+    while (element && element !== content && !read.blocks.has(element)) element = element.parentElement;
+    const block = element ? read.blocks.get(element) : undefined;
+    // The last text before the place, in its block, or the block's start.
+    let at = block === undefined ? { block: 0, offset: 0 } : { block, offset: 0 };
+    for (const entry of read.texts) {
+      if (range.comparePoint(entry.node, 0) >= 0) break;
+      if (block === undefined || entry.block === block) {
+        at = { block: entry.block, offset: entry.offset + (entry.node.textContent?.length ?? 0) };
+      }
+    }
+    return at;
+  }
+
+  /**
+   * Selects between two places of the box's model, in the DOM it shows.
+   * A place between two text nodes goes into the one before it, whose style
+   * what's typed takes, as after a CARET run.
+   *
+   * @param {HTMLElement} content
+   * @param {{ block: number, offset: number }} start
+   * @param {{ block: number, offset: number }} end
+   */
+  function selectText(content, start, end) {
+    const read = readText(content);
+    /** @param {{ block: number, offset: number }} place */
+    const point = ({ block, offset }) => {
+      const texts = read.texts.filter((entry) => entry.block === block);
+      for (const entry of texts) {
+        const length = entry.node.textContent?.length ?? 0;
+        if (offset <= entry.offset + length && (offset > entry.offset || entry.offset === 0)) {
+          return /** @type {[Node, number]} */ ([entry.node, offset - entry.offset]);
+        }
+      }
+      const last = texts.at(-1);
+      if (last) return /** @type {[Node, number]} */ ([last.node, last.node.textContent?.length ?? 0]);
+      const element = [...read.blocks].find(([, index]) => index === block)?.[0] ?? content;
+      return /** @type {[Node, number]} */ ([element, 0]);
+    };
+    const range = document.createRange();
+    range.setStart(...point(start));
+    range.setEnd(...point(end));
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  /**
+   * Formats the selected text, or what's typed next at the caret, through
+   * the box's model, which then shows anew with the selection where it was:
+   * browsers' own formatting at a caret is lost or misreported too often.
+   *
+   * @param {any} app
+   * @param {"bold" | "italic" | "underline" | "color" | "size" | "bulleted" | "numbered"} kind
+   * @param {string | number} [value] for colour and size
+   */
+  function formatText(app, kind, value) {
+    const box = textBox;
+    const range = document.getSelection()?.rangeCount ? document.getSelection()?.getRangeAt(0) : null;
+    if (!box || !range || !box.content.contains(range.startContainer)) return;
+    const RichText = window.PDFLionRichText;
+    const read = readText(box.content);
+    const start = positionOf(box.content, read, range.startContainer, range.startOffset);
+    const end = range.collapsed ? start : positionOf(box.content, read, range.endContainer, range.endOffset);
+    let model = read.model;
+    let caret = null;
+    if (kind === "bulleted" || kind === "numbered") {
+      model = RichText.toggleList(model, start.block, end.block, kind === "bulleted" ? "bullet" : "number");
+    } else {
+      /** @type {Record<string, unknown>} */
+      const style = {};
+      if (kind === "color" || kind === "size") style[kind] = value;
+      else {
+        const has = range.collapsed
+          ? RichText.styleAt(model, start)[kind]
+          : RichText.rangeHas(model, start, end, kind);
+        style[kind] = !has;
+      }
+      if (range.collapsed) {
+        model = RichText.insertCaret(model, start, style);
+        caret = { block: start.block, offset: start.offset + 1 };
+        // A caret run there already took the style instead.
+        if (read.model.blocks[start.block]?.runs.some((/** @type {any} */ run, /** @type {number} */ i, /** @type {any[]} */ runs) =>
+          run.text === RichText.CARET && offsetOfRun(runs, i) + 1 === start.offset)) {
+          caret = start;
+        }
+      } else {
+        model = RichText.formatRange(model, start, end, style);
+      }
+    }
+    showTextModel(box.content, RichText.normalize(model));
+    selectText(box.content, caret ?? start, caret ?? end);
+    textBoxEdited = true;
+    updateEdited(app);
+    placeTextBox(app);
+    showTextState();
+  }
+
+  /**
+   * Shows a model in the box: a div for each paragraph, and lists of items,
+   * of spans in their styles, which are set through the DOM, since the
+   * viewer's CSP refuses style attributes. An empty block holds a line
+   * break, which keeps it open.
+   *
+   * @param {HTMLElement} content
+   * @param {any} model
+   */
+  function showTextModel(content, model) {
+    const RichText = window.PDFLionRichText;
+    /** @param {any} run @param {Node} child */
+    const span = (run, child) => {
+      const element = createElement("span", {}, child);
+      Object.assign(element.style, RichText.boxStyle(run));
+      return element;
+    };
+    /** @type {Node[]} */
+    const nodes = [];
+    /** @type {HTMLElement | null} */
+    let list = null;
+    for (const block of model.blocks) {
+      const tag = block.list === "bullet" ? "UL" : block.list === "number" ? "OL" : null;
+      if (list && list.tagName !== tag) list = null;
+      if (tag && !list) {
+        list = createElement(tag.toLowerCase());
+        nodes.push(list);
+      }
+      const runs = block.runs.filter((/** @type {any} */ run) => run.text);
+      const children = runs.length
+        ? runs.map((/** @type {any} */ run) => span(run, document.createTextNode(run.text)))
+        : [span(block.runs[0], createElement("br"))];
+      const element = createElement(tag ? "li" : "div", {}, ...children);
+      if (list) list.append(element);
+      else nodes.push(element);
+    }
+    content.replaceChildren(...nodes);
+  }
+
+  /**
+   * @param {{ text: string }[]} runs
+   * @param {number} index
+   * @returns {number} where a run starts in its block
+   */
+  function offsetOfRun(runs, index) {
+    return runs.slice(0, index).reduce((sum, run) => sum + run.text.length, 0);
+  }
+
+  /**
+   * @param {Element} element
+   * @param {HTMLElement} content the box, where underlining stops
+   * @returns {{ bold: boolean, italic: boolean, underline: boolean, color: string, size: number }}
+   */
+  function styleOf(element, content) {
+    const style = getComputedStyle(element);
+    let underline = false;
+    for (let at = /** @type {Element | null} */ (element); at && at !== content.parentElement; at = at.parentElement) {
+      const line = getComputedStyle(at);
+      if (`${line.textDecorationLine} ${line.textDecoration}`.includes("underline")) underline = true;
+      if (at === content) break;
+    }
+    return {
+      bold: Number(style.fontWeight) >= 600 || style.fontWeight === "bold",
+      italic: style.fontStyle === "italic" || style.fontStyle.startsWith("oblique"),
+      underline,
+      color: hexColour(style.color),
+      size: Math.round(parseFloat(style.fontSize) * 10) / 10 || textStyle.size,
+    };
+  }
+
+  /** @param {string} colour as getComputedStyle() gives it @returns {string} #rrggbb */
+  function hexColour(colour) {
+    const parts = colour.match(/[\d.]+/g)?.slice(0, 3).map(Number) ?? [0, 0, 0];
+    return `#${parts.map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
+  }
+
+
+  /**
+   * @param {any} app
+   * @returns {HTMLElement} the box's formatting bar: bold, italic, underline,
+   *   colour and size, which open menus, and the two lists. Its buttons
+   *   keep the focus in the text, so that they format the selection, or
+   *   what's typed next at the caret.
+   */
+  function addTextBar(app) {
+    const RichText = window.PDFLionRichText;
+    /**
+     * @param {string} name
+     * @param {string} label
+     * @param {() => void} action
+     */
+    const button = (name, label, action) => {
+      const element = makeButton(`pdflionText-${name}`, `pdflionTextFormat pdflionText-${name}`, label);
+      element.tabIndex = -1;
+      element.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      element.addEventListener("mousedown", (event) => event.preventDefault());
+      element.addEventListener("click", (event) => {
+        event.stopPropagation();
+        action();
+        showTextState();
+      });
+      return element;
+    };
+    const command = (/** @type {"bold" | "italic" | "underline" | "bulleted" | "numbered"} */ name, /** @type {string} */ label) =>
+      button(name, label, () => formatText(app, name));
+    const colour = button("colour", t("textColour"), () =>
+      toggleTextMenu(colour, RichText.COLOURS, (value) => {
+        textStyle.color = value;
+        formatText(app, "color", value);
+      }),
+    );
+    colour.setAttribute("aria-haspopup", "true");
+    const size = button("size", t("textSize"), () =>
+      toggleTextMenu(size, RichText.SIZES.map(String), (value) => {
+        textStyle.size = Number(value);
+        formatText(app, "size", Number(value));
+      }),
+    );
+    size.setAttribute("aria-haspopup", "true");
+    // The text tool has no option box for Save as Favourite.
+    const favourite = button("favourite", SAVE_FAVOURITE, async () => {
+      const said = await saveFavourite("freetext");
+      announce(said);
+      favourite.title = said;
+      setTimeout(() => (favourite.title = SAVE_FAVOURITE), FAVOURITE_NOTE_TIME);
+    });
+    favourite.id = "pdflionSaveFreeTextFavourite";
+    const bar = createElement(
+      "div",
+      { className: "pdflionTextBar" },
+      command("bold", t("textBold")),
+      command("italic", t("textItalic")),
+      command("underline", t("textUnderline")),
+      colour,
+      size,
+      command("bulleted", t("textBulleted")),
+      command("numbered", t("textNumbered")),
+      favourite,
+    );
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", t("textFormatting"));
+    bar.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    return bar;
+  }
+
+  /** @type {HTMLElement | null} the colour or size menu the bar has open */
+  let textMenu = null;
+
+  /**
+   * Opens a menu of colours or sizes below a button of the bar, or closes it.
+   *
+   * @param {HTMLElement} anchor
+   * @param {string[]} values #rrggbb or sizes
+   * @param {(value: string) => void} choose
+   */
+  function toggleTextMenu(anchor, values, choose) {
+    const open = textMenu?.dataset.for === anchor.id;
+    closeTextMenus();
+    if (open || !textBox) return;
+    const colours = values[0]?.startsWith("#");
+    const items = values.map((value) => {
+      const item = createElement("button", { type: "button", className: "pdflionTextMenuItem", tabIndex: -1 });
+      item.setAttribute("role", "menuitem");
+      if (colours) {
+        item.style.setProperty("--swatch", value);
+        item.setAttribute("aria-label", value);
+        item.title = value;
+      } else {
+        item.textContent = value;
+      }
+      item.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      item.addEventListener("mousedown", (event) => event.preventDefault());
+      item.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeTextMenus();
+        choose(value);
+        showTextState();
+      });
+      return item;
+    });
+    const menu = createElement(
+      "div",
+      { className: `pdflionTextMenu${colours ? " pdflionTextColours" : ""}` },
+      ...items,
+    );
+    menu.dataset.for = anchor.id;
+    menu.setAttribute("role", "menu");
+    anchor.setAttribute("aria-expanded", "true");
+    textBox.bar.append(menu);
+    textMenu = menu;
+  }
+
+  /** Closes the bar's colour or size menu, if it's open. */
+  function closeTextMenus() {
+    if (!textMenu) return;
+    const anchor = document.getElementById(textMenu.dataset.for ?? "");
+    anchor?.setAttribute("aria-expanded", "false");
+    textMenu.remove();
+    textMenu = null;
+  }
+
+  /**
+   * Shows on the bar how the text at the caret or the selection's start is
+   * styled: bold, italic, underlined, in a list, its colour and its size.
+   */
+  function showTextState() {
+    const box = textBox;
+    if (!box) return;
+    const node = document.getSelection()?.anchorNode;
+    if (!node || !box.content.contains(node)) return;
+    const element = node.nodeType === ELEMENT_NODE ? /** @type {Element} */ (node) : node.parentElement;
+    if (!element) return;
+    const style = styleOf(element, box.content);
+    const list = element.closest("ul, ol");
+    const on = {
+      bold: style.bold,
+      italic: style.italic,
+      underline: style.underline,
+      bulleted: list?.tagName === "UL",
+      numbered: list?.tagName === "OL",
+    };
+    for (const [name, pressed] of Object.entries(on)) {
+      const button = box.bar.querySelector(`.pdflionText-${name}`);
+      button?.classList.toggle("toggled", pressed);
+      button?.setAttribute("aria-pressed", String(pressed));
+    }
+    const size = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-size > span"));
+    if (size) size.textContent = String(style.size);
+    const colour = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-colour"));
+    colour?.style.setProperty("--swatch", style.color);
+  }
+
+  /**
    * Keeps the select and screenshot tools in step with pdf.js and the user,
    * as followEraser() does the eraser:
    * - their buttons work whenever pdf.js's tools do
@@ -4853,6 +5980,8 @@
     // The eraser works in ink mode too, which stays.
     if (erasing) stopErasing(app);
     if (areaTool === "select") commitDrawing(ui);
+    if (areaTool === "text") closeTextBox(app);
+    if (name === "text") indexTextBoxes(app);
     areaTool = name;
     showEditedFavourite(null);
     showAreaTool();
@@ -4878,6 +6007,7 @@
     returnTool = null;
     if (!areaTool) return;
     endAreaDrag();
+    if (areaTool === "text") closeTextBox(app);
     if (areaTool === "select") {
       const ui = uiManager(app);
       if (ui) commitDrawing(ui);
@@ -4899,6 +6029,7 @@
     const outerContainer = document.getElementById("outerContainer");
     outerContainer?.classList.toggle("pdflionSelecting", areaTool === "select");
     outerContainer?.classList.toggle("pdflionCapturing", areaTool === "screenshot");
+    outerContainer?.classList.toggle("pdflionTexting", areaTool === "text");
     for (const [name, button] of Object.entries(areaButtons ?? {})) {
       button.classList.toggle("toggled", areaTool === name);
       button.setAttribute("aria-pressed", String(areaTool === name));
@@ -4922,7 +6053,8 @@
     if (!areaTool || event.defaultPrevented || overview || menuClosing) return;
     const ui = uiManager(app);
     if (event.key === "Escape") {
-      if (areaDrag) endAreaDrag();
+      if (textBox) closeTextBox(app);
+      else if (areaDrag) endAreaDrag();
       else if (areaTool === "select" && ui?.hasSelection) commitDrawing(ui);
       else stopAreaTool(app, EDITOR_NONE);
     } else if (
@@ -4956,6 +6088,8 @@
    */
   function startAreaPress(app, event) {
     if (!areaTool || areaDrag || event.button !== 0 || isFingerKeptOff(app, event)) return;
+    // The text tool's are followTextBoxes()'.
+    if (areaTool === "text") return;
     const ui = uiManager(app);
     const place = placeOf(app, event);
     if (!ui || !place) return;
@@ -5398,7 +6532,7 @@
    *   pdf.js's text layer covers the whole page, so that's its text alone.
    */
   function longPressOpensMenu(app, down) {
-    if (!targetIn(down, PAGE)) return false;
+    if (!targetIn(down, PAGE) || targetIn(down, TEXT_BOX)) return false;
     if (areaTool || isFingerKeptOff(app, down)) return true;
     const mode = app.pdfViewer?.annotationEditorMode;
     if (mode === EDITOR_STAMP) return true;
@@ -5976,7 +7110,8 @@
       (event) => {
         if (!(/** @type {any} */ (event.target)?.closest?.(PAGE))) return;
         if (event.pointerType === "pen") pressedWithPen(app, event);
-        else if (isFingerKeptOff(app, event)) event.stopPropagation();
+        // A finger places the caret in a text box, and drags its handles.
+        else if (isFingerKeptOff(app, event) && !targetIn(event, TEXT_BOX)) event.stopPropagation();
       },
       true,
     );
@@ -6002,7 +7137,8 @@
         // would too: Safari pans with it wherever the pages can scroll its way,
         // and cancels its pointer after the stroke's first point. Cancelling
         // its touchmoves comes too late for that, its touchstart doesn't.
-        const onPage = /** @type {any} */ (event.target)?.closest?.(PAGE);
+        const target = /** @type {any} */ (event.target);
+        const onPage = target?.closest?.(PAGE) && !target?.closest?.(TEXT_BOX);
         if (stylus && onPage && PEN_TOOLS.has(tool) && event.cancelable) event.preventDefault();
       },
       { capture: true, passive: false },
@@ -6353,6 +7489,8 @@
    */
   function addSaveFavouriteButtons() {
     for (const [tool, { name }] of Object.entries(FAVOURITE_TOOLS)) {
+      // PDFLion's text tool saves it from its box's bar.
+      if (tool === "freetext") continue;
       const container = document.querySelector(
         `#editor${name}ParamsToolbar > .editorParamsToolbarContainer`,
       );
@@ -6466,13 +7604,7 @@
         thickness: input("editorFreeHighlightThickness").valueAsNumber,
       };
     }
-    if (tool === "freetext") {
-      return {
-        tool,
-        color: input("editorFreeTextColor").value,
-        size: input("editorFreeTextFontSize").valueAsNumber,
-      };
-    }
+    if (tool === "freetext") return textFavourite();
     const ink = inkColor(input("editorInkColor").value, input("editorInkOpacity"));
     if (!ink) return null;
     return {
@@ -7162,7 +8294,8 @@
     if (!isFavouriteOn(app, favourite)) turnOnFavourite(app, favourite);
     // pdf.js opens the box as it switches to the tool, which then stays open.
     favouriteMode = null;
-    openOptionBox(favourite.tool);
+    // The text tool's bar saves it, once a tap opens a box.
+    if (favourite.tool !== "freetext") openOptionBox(favourite.tool);
     showEditedFavourite(favourite);
   }
 
@@ -7173,6 +8306,14 @@
   function turnOnFavourite(app, favourite) {
     if (favourite.tool === "eraser") {
       useEraserFavourite(app, favourite);
+      return;
+    }
+    // pdf.js's text tool is PDFLion's, in which new text takes its settings.
+    if (favourite.tool === "freetext") {
+      textStyle.color = favourite.color;
+      textStyle.size = favourite.size ?? textStyle.size;
+      if (areaTool !== "text") startAreaTool(app, "text");
+      updateFavouritesPressed(app);
       return;
     }
     const { mode, params } = FAVOURITE_TOOLS[favourite.tool];
@@ -7217,6 +8358,7 @@
    *   option box shows them
    */
   function currentFavourite(app) {
+    if (areaTool === "text") return { tool: "freetext", color: textStyle.color, size: textStyle.size };
     if (areaTool) return null;
     if (erasing) return readFavourite("eraser");
     const mode = app.pdfViewer?.annotationEditorMode;
