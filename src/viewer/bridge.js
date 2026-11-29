@@ -5994,6 +5994,13 @@
       },
       true,
     );
+    // The lift of a press that opened the menu sends no mouse events and no
+    // click, through which Safari would focus this frame, and the web app's
+    // menu, the shell's, would close as its window lost the focus.
+    element.addEventListener("touchend", (event) => opened && event.preventDefault(), {
+      capture: true,
+      passive: false,
+    });
     element.addEventListener("keydown", () => {
       opened = false;
     });
