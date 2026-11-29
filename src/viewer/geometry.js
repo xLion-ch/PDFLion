@@ -320,9 +320,18 @@
    * how far apart corners are at least (the Ramer–Douglas–Peucker tolerance),
    * and how far it may stray from the shape on average.
    */
-  const SHAPE_CLOSURE = 0.2;
+  const SHAPE_CLOSURE = 0.25;
   const SHAPE_CORNER = 0.06;
   const SHAPE_FIT = 0.035;
+
+  /** The most corners of a polygon that leaves a stroke as drawn, as a pentagon. */
+  const SHAPE_MOST_CORNERS = 5;
+
+  /** How long an end past the start may be, as a share of the stroke, to be cut. */
+  const SHAPE_OVERSHOOT = 1 / 3;
+
+  /** Points closer together than this share of the diagonal count as one. */
+  const SHAPE_STEADY = 0.02;
 
   /** The turn at a corner, in degrees, below which it's no corner. */
   const SHAPE_LEAST_TURN = 35;
@@ -354,23 +363,25 @@
    * flat sides isn't a rectangle.
    *
    * @param {Points} points in any units, such as the window's pixels
-   * @param {{ shortest: number }} limits the smallest shape, across its box's
-   *   longer side
+   * @param {{ shortest: number, step: number }} limits the smallest shape,
+   *   across its box's longer side, and how near points count as one, at
+   *   least, against a pen's jitter
    * @returns {Shape | null}
    */
-  function recognizeShape(points, { shortest }) {
-    const count = pointCount(points);
-    if (count < 8) return null;
-    const box = boxOf(points, count);
+  function recognizeShape(points, { shortest, step }) {
+    if (pointCount(points) < 8) return null;
+    const box = boxOf(points, pointCount(points));
     const diagonal = Math.hypot(box[2] - box[0], box[3] - box[1]);
     if (Math.max(box[2] - box[0], box[3] - box[1]) < shortest) return null;
-    const gap = Math.hypot(
-      points[2 * count - 2] - points[0],
-      points[2 * count - 1] - points[1],
-    );
+    // A pen's jitter, held still at the end or drawing slowly, would count
+    // as going back and forth, and an end past the start as going round more.
+    const stroke = untilBackAtStart(steady(points, Math.max(step, SHAPE_STEADY * diagonal)));
+    const count = pointCount(stroke);
+    if (count < 4) return null;
+    const gap = Math.hypot(stroke[2 * count - 2] - stroke[0], stroke[2 * count - 1] - stroke[1]);
     if (gap > SHAPE_CLOSURE * diagonal) return null;
     // Evenly along the stroke, so that slow parts don't count for more.
-    const even = evenly(points, diagonal / 100);
+    const even = evenly(stroke, diagonal / 100);
     const travelled = runLength([...even]);
 
     /**
@@ -385,7 +396,8 @@
     const rectangle = corners.length === 4 ? fitRectangle(corners, even) : null;
     if (corners.length === 3) candidates.push(polygonShape("triangle", corners, even));
     else if (rectangle) candidates.push(rectangle);
-    else if (corners.length >= 4) candidates.push(polygonShape(null, corners, even));
+    // More corners than that are a circle's, as hands draw them.
+    else if (corners.length <= SHAPE_MOST_CORNERS) candidates.push(polygonShape(null, corners, even));
     const best = candidates
       .filter(({ points: outline }) => {
         // Once round, give or take the gap and a wobble.
@@ -395,6 +407,43 @@
       .sort((a, b) => a.error - b.error)[0];
     if (!best?.kind || best.error > SHAPE_FIT * diagonal) return null;
     return { kind: best.kind, points: best.points };
+  }
+
+  /**
+   * @param {Points} points
+   * @param {number} least
+   * @returns {number[]} the points, less those closer than `least` to the
+   *   last one kept, and the last
+   */
+  function steady(points, least) {
+    const count = pointCount(points);
+    const result = [points[0], points[1]];
+    for (let i = 1; i < count; i++) {
+      const [x, y] = [points[2 * i], points[2 * i + 1]];
+      const far = Math.hypot(x - result.at(-2), y - result.at(-1)) >= least;
+      if (far) result.push(x, y);
+      else if (i === count - 1) result.splice(-2, 2, x, y);
+    }
+    return result;
+  }
+
+  /**
+   * @param {number[]} points
+   * @returns {number[]} the stroke up to where it comes nearest its start
+   *   again, in its second half, so without an end that goes on past it,
+   *   unless that end is long, as when it goes round twice
+   */
+  function untilBackAtStart(points) {
+    const count = pointCount(points);
+    let nearest = count - 1;
+    let least = Infinity;
+    for (let i = Math.floor(count / 2); i < count; i++) {
+      const distance = Math.hypot(points[2 * i] - points[0], points[2 * i + 1] - points[1]);
+      if (distance < least) [nearest, least] = [i, distance];
+    }
+    const kept = points.slice(0, 2 * nearest + 2);
+    const rest = runLength(points.slice(2 * nearest));
+    return rest <= SHAPE_OVERSHOOT * runLength(points) ? kept : points;
   }
 
   /**

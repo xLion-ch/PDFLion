@@ -198,7 +198,8 @@ test("a curve, a quick stroke and a short one stay as drawn", async ({ pdflion }
   const { page } = await pdflion([file]);
   await draw(page, [[100, 500], [150, 560], [200, 580], [250, 560], [300, 500]], { hold: HOLD });
   await draw(page, [[100, 650], [300, 650]]);
-  await draw(page, [[400, 650], [405, 650]], { hold: HOLD });
+  // On the left, clear of Pencil's option box, wherever the toolbar puts it.
+  await draw(page, [[120, 610], [125, 610]], { hold: HOLD });
   await expect.poll(async () => (await editors(page)).length).toBe(3);
   for (const { points } of await editors(page)) expect(points[0].length).toBeGreaterThan(4);
   await expect.poll(() => endsShown(page)).toBe(false);

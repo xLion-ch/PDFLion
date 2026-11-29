@@ -203,6 +203,75 @@ test("the page's own menu copies a drawing, and its Paste puts it there, though 
   expect(await editors(frame)).toHaveLength(2);
 });
 
+test("Insert Page and a paste keep the tool that's on, and a screenshot copies after them", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await frame.evaluate(() => {
+    /** @type {any} */ (window).copies = 0;
+    Clipboard.prototype.write = async function (/** @type {ClipboardItem[]} */ items) {
+      /** @type {any} */ (window).copied = await items[0].getType("image/png");
+      /** @type {any} */ (window).copies++;
+    };
+    Clipboard.prototype.read = async () => [
+      new ClipboardItem({ "image/png": /** @type {any} */ (window).copied }),
+    ];
+  });
+  const mode = () => frame.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode);
+  let pages = 14;
+  const insertPage = async () => {
+    await frame.locator("#pdflionInsertPageButton").click();
+    await frame.locator("#pdflionInsertPage-blank").click();
+    pages++;
+    await expect.poll(() => frame.evaluate(() => PDFViewerApplication.pagesCount)).toBe(pages);
+    // Once the reopened document has its tools.
+    await expect(frame.locator("#editorInkButton")).toBeEnabled();
+    await frame.waitForTimeout(300);
+  };
+  for (const [button, expected] of /** @type {const} */ ([
+    ["#editorInkButton", 15],
+    ["#pdflionEditorEraserButton", 15],
+    ["#pdflionEditorScreenshotButton", 15],
+  ])) {
+    await frame.locator(button).click();
+    await insertPage();
+    expect(await mode(), button).toBe(expected);
+    await expect(frame.locator(button), button).toHaveClass(/toggled/);
+  }
+  await frame.evaluate(() => {
+    PDFViewerApplication.page = 1;
+  });
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 26 };
+  await dispatch(frame, FIRST_PAGE, [
+    { ...pen, type: "pointerdown", at: [0.2, 0.2] },
+    { ...pen, type: "pointermove", at: [0.3, 0.25] },
+    { ...pen, type: "pointermove", at: [0.4, 0.3] },
+    { ...pen, type: "pointerup", at: [0.4, 0.3] },
+  ]);
+  await expect.poll(() => frame.evaluate(() => /** @type {any} */ (window).copies)).toBe(1);
+
+  // Pasted, the screenshot shows selected in the select tool, which a press
+  // on it moves. A drag beside it lets it go, and takes a screenshot again.
+  const finger = { pointerType: /** @type {const} */ ("touch"), pointerId: 27 };
+  await dispatch(frame, FIRST_PAGE, [
+    { ...finger, type: "pointerdown", at: [0.5, 0.03] },
+    { ...finger, type: "pointerup", at: [0.5, 0.03], wait: 700 },
+  ]);
+  await frame.locator("#pdflionPageMenu").getByRole("menuitem", { name: "Paste" }).click();
+  await expect(frame.locator("#pdflionEditorSelectButton")).toHaveClass(/toggled/);
+  await expect.poll(async () => (await editors(frame)).map(({ type }) => type)).toEqual(["stamp"]);
+  await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
+  await dispatch(frame, FIRST_PAGE, [
+    { ...pen, type: "pointerdown", at: [0.2, 0.5] },
+    { ...pen, type: "pointermove", at: [0.3, 0.55] },
+    { ...pen, type: "pointermove", at: [0.4, 0.6] },
+    { ...pen, type: "pointerup", at: [0.4, 0.6] },
+  ]);
+  await expect(frame.locator("#pdflionEditorScreenshotButton")).toHaveClass(/toggled/);
+  await expect.poll(() => frame.evaluate(() => /** @type {any} */ (window).copies)).toBe(2);
+  expect((await editors(frame))[0].selected).toBe(false);
+});
+
 /**
  * @param {Frame} frame
  * @param {number[]} point in the frame
@@ -319,13 +388,21 @@ test("with pen-only drawing on, fingers select, copy and type nothing, as with n
   await expect(marquee).toBeHidden();
   await dispatch(frame, FIRST_PAGE, drag.slice(3));
 
-  // Nor Text, where a tap would add a text box.
-  await frame.locator("#editorFreeTextButton").click();
+  // Nor Text, where a tap would open a text box, in the click after it.
+  await frame.locator("#pdflionEditorTextButton").click();
   await dispatch(frame, FIRST_PAGE, [
     { ...finger, type: "pointerdown", at: [0.5, 0.6] },
     { ...finger, type: "pointerup", at: [0.5, 0.6] },
   ]);
+  await frame.locator(FIRST_PAGE).evaluate((element) => {
+    const { left, top, width, height } = element.getBoundingClientRect();
+    const [clientX, clientY] = [left + width * 0.5, top + height * 0.6];
+    document.elementFromPoint(clientX, clientY)?.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, clientX, clientY }),
+    );
+  });
   await frame.waitForTimeout(300);
+  await expect(frame.locator(".pdflionTextBox")).toHaveCount(0);
   expect((await editors(frame)).map(({ type }) => type)).toEqual(["ink"]);
 
   // A pen still selects.

@@ -346,8 +346,8 @@ test("Pencil, another tool or Esc turns the eraser off, and its circle follows t
   await expect.poll(() => drawings(page)).toEqual(["ink of 1"]);
 
   await eraser.click();
-  await page.locator("#editorFreeTextButton").click();
-  await expect.poll(mode).toBe(3);
+  await page.locator("#editorHighlightButton").click();
+  await expect.poll(mode).toBe(9);
   expect(await isErasing(page)).toBe(false);
 
   await eraser.click();

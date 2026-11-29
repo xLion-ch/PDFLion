@@ -42,6 +42,20 @@ async function openPaper(page) {
 }
 
 /**
+ * Turns pdf.js's own Text tool on, whose button PDFLion's text tool hides:
+ * its text boxes, which a file can have, still take part in what the other
+ * tools do.
+ *
+ * @param {Frame} frame
+ */
+async function pdfjsTextMode(frame) {
+  await frame.evaluate(() =>
+    PDFViewerApplication.eventBus.dispatch("switchannotationeditormode", { source: null, mode: 3 }),
+  );
+  await expect.poll(() => frame.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(3);
+}
+
+/**
  * @param {Frame} frame
  * @returns {Promise<{ type: string, strokes: number, color?: number[], thickness?: number }[]>}
  *   the first page's drawings and highlights, as pdf.js's editors
@@ -230,6 +244,33 @@ test("a pen stroke held still at its end becomes a straight line, whose end the 
   await expect.poll(async () => (await lines())[0]?.[3]).toBeGreaterThan(ends[3]);
   expect((await lines())[0][1]).toBe(ends[1]);
   expect(await lines()).toHaveLength(1);
+});
+
+test("a closed pen stroke held still, jittering, becomes a rectangle", async ({ page }) => {
+  const frame = await openPaper(page);
+  await frame.locator("#editorInkButton").tap();
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 2 };
+  /** @type {[number, number][]} */
+  const corners = [[0.2, 0.2], [0.35, 0.205], [0.35, 0.3], [0.2, 0.295], [0.2, 0.203]];
+  const outline = corners.slice(1).flatMap((to, i) => line(corners[i], to).slice(i ? 1 : 0));
+  const steps = strokeSteps(outline, pen);
+  // A pen held still isn't: it jitters by a pixel or two, 240 times a second.
+  const jitter = Array.from({ length: 240 }, (_, i) => ({
+    ...pen,
+    type: /** @type {const} */ ("pointermove"),
+    at: /** @type {[number, number]} */ ([0.2 + (i % 3) * 0.002, 0.203 + (i % 2) * 0.002]),
+    wait: 5,
+  }));
+  steps.splice(-1, 0, ...jitter);
+  await dispatch(frame, FIRST_PAGE, steps);
+  await expect.poll(() => types(frame)).toEqual(["ink"]);
+  const stroke = await frame.evaluate(() => {
+    const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
+    return [...[...ui.getEditors(0)][0].serialize(true).paths.points[0]];
+  });
+  // Four corners, and the first again.
+  expect(stroke).toHaveLength(10);
+  expect(stroke.slice(0, 2)).toEqual(stroke.slice(-2));
 });
 
 test("a favourite picked with a tap draws in its colour and thickness with the pen", async ({
@@ -552,7 +593,7 @@ test("after a cancelled Highlight stroke the pen still draws, in that tool and t
   await expect.poll(() => types(frame)).toEqual(["highlight", "highlight", "highlight", "ink"]);
 });
 
-test("after a cancelled press the pen's next one counts, with Pencil and Text", async ({ page }) => {
+test("after a cancelled press the pen's next one counts, with Pencil and pdf.js's Text", async ({ page }) => {
   const frame = await openPaper(page);
   await frame.locator("#editorInkButton").tap();
   await cancelledStroke(frame, line([0.2, 0.2], [0.6, 0.2]));
@@ -560,8 +601,7 @@ test("after a cancelled press the pen's next one counts, with Pencil and Text", 
   await pencilStroke(frame, line([0.2, 0.4], [0.6, 0.4]), { pointerId: 3 });
   await expect.poll(() => types(frame)).toEqual(["ink", "ink"]);
 
-  await frame.locator("#editorFreeTextButton").tap();
-  await expect(frame.locator("#editorFreeTextButton")).toHaveClass(/toggled/);
+  await pdfjsTextMode(frame);
   await cancelledStroke(frame, [[0.2, 0.6]]);
   await pencilStroke(frame, [[0.2, 0.7]], { pointerId: 4 });
   await expect.poll(() => types(frame)).toEqual(["ink", "ink", "freetext"]);
@@ -736,9 +776,8 @@ test("no drawing or highlight shows a box, or takes a press, with any tool on", 
   await pencilStroke(frame, line([0.2, 0.3], [0.6, 0.3]));
   await expect.poll(() => types(frame)).toEqual(["highlight", "highlight", "ink"]);
 
-  // Text: a press on the drawing opens a text box, rather than selecting it.
-  await frame.locator("#editorFreeTextButton").tap();
-  await expect(frame.locator("#editorFreeTextButton")).toHaveClass(/toggled/);
+  // pdf.js's Text: a press on the drawing opens a text box, rather than selecting it.
+  await pdfjsTextMode(frame);
   await pencilStroke(frame, [[0.4, 0.3]]);
   await expect.poll(() => types(frame)).toEqual(["highlight", "highlight", "ink", "freetext"]);
   await expect(frame.locator(".inkEditor.selectedEditor, .highlightEditor.selectedEditor")).toHaveCount(0);
@@ -746,8 +785,7 @@ test("no drawing or highlight shows a box, or takes a press, with any tool on", 
 
 test("Highlight and Pencil mark over a text box, which stays unselected", async ({ page }) => {
   const frame = await openPaper(page);
-  await frame.locator("#editorFreeTextButton").tap();
-  await expect(frame.locator("#editorFreeTextButton")).toHaveClass(/toggled/);
+  await pdfjsTextMode(frame);
   await pencilStroke(frame, [[0.01, 0.3]]);
   await expect.poll(() => types(frame)).toEqual(["freetext"]);
   await page.keyboard.type("A comment");

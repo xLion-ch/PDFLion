@@ -107,10 +107,7 @@ test("Save as Favourite keeps each drawing tool's settings, once, for every tab"
   await saveInk.click();
   await expect(saveInk).toHaveText("Already a Favourite");
 
-  await page.locator("#editorFreeTextButton").click();
-  await page.locator("#editorFreeTextColor").fill("#e64553");
-  await page.locator("#editorFreeTextFontSize").fill("24");
-  await page.locator("#pdflionSaveFreeTextFavourite").click();
+  expect(await saveText(page, "#d93025", 24)).toBe("Saved");
 
   await page.locator("#editorHighlightButton").click();
   await page.locator('#editorHighlightColorPicker [data-color="#53FFBC"]').click();
@@ -121,7 +118,7 @@ test("Save as Favourite keeps each drawing tool's settings, once, for every tab"
     .poll(async () => (await toolSettings(page)).favourites)
     .toEqual([
       { tool: "ink", color: "#1e66f5", thickness: 5, opacity: 0.35 },
-      { tool: "freetext", color: "#e64553", size: 24 },
+      { tool: "freetext", color: "#d93025", size: 24 },
       { tool: "highlight", color: "#53ffbc", thickness: 16 },
     ]);
   await expect(saveInk).toHaveText("Save as Favourite");
@@ -130,24 +127,42 @@ test("Save as Favourite keeps each drawing tool's settings, once, for every tab"
   await openFile(app, second);
   const other = await documentPage(app, "second.pdf");
   await rendered(other);
-  await other.locator("#editorFreeTextButton").click();
-  await other.locator("#editorFreeTextColor").fill("#e64553");
-  await other.locator("#editorFreeTextFontSize").fill("24");
-  const otherSaveText = other.locator("#pdflionSaveFreeTextFavourite");
-  await otherSaveText.click();
-  await expect(otherSaveText).toHaveText("Already a Favourite");
-  await other.locator("#editorFreeTextFontSize").fill("48");
-  await otherSaveText.click();
-  await expect(otherSaveText).toHaveText("Saved");
+  expect(await saveText(other, "#d93025", 24)).toBe("Already a Favourite");
+  expect(await saveText(other, "#d93025", 48)).toBe("Saved");
 
   await clickMenu(app, other, "previousTab");
-  await page.locator("#editorFreeTextButton").click();
-  await page.locator("#editorFreeTextFontSize").fill("48");
-  const saveText = page.locator("#pdflionSaveFreeTextFavourite");
-  await saveText.click();
-  await expect(saveText).toHaveText("Already a Favourite");
+  expect(await saveText(page, "#d93025", 48)).toBe("Already a Favourite");
   expect((await toolSettings(page)).favourites).toHaveLength(4);
 });
+
+/**
+ * Saves the text tool as a favourite from its box's bar, with a colour and
+ * size chosen at the caret, opening a box first if none is.
+ *
+ * @param {Page} page
+ * @param {string} colour one of the bar's
+ * @param {number} size one of the bar's
+ * @returns {Promise<string>} what the viewer then announces
+ */
+async function saveText(page, colour, size) {
+  const tool = page.locator("#pdflionEditorTextButton");
+  if ((await tool.getAttribute("aria-pressed")) !== "true") await tool.click();
+  if ((await page.locator(".pdflionTextBox").count()) === 0) {
+    await page.locator('.page[data-page-number="1"]').click({ position: { x: 120, y: 120 } });
+  }
+  await page.locator(".pdflionText-colour").click();
+  await page.locator(`.pdflionTextColours [aria-label="${colour}"]`).click();
+  await page.locator(".pdflionText-size").click();
+  await page.locator(".pdflionTextMenu .pdflionTextMenuItem", { hasText: new RegExp(`^${size}$`) }).click();
+  const alert = page.locator("#viewer-alert");
+  await page.evaluate(() => {
+    const element = document.getElementById("viewer-alert");
+    if (element) element.textContent = "";
+  });
+  await page.locator("#pdflionSaveFreeTextFavourite").click();
+  await expect(alert).not.toHaveText("");
+  return (await alert.textContent()) ?? "";
+}
 
 /**
  * @param {Page} page
@@ -331,10 +346,9 @@ test("favourites that don't fit move into the ★ menu, which works with the mou
   await expect(more).toHaveAttribute("aria-expanded", "true");
   await items.nth(1).click();
   await expect(page.locator("#pdflionFavouritesMenu")).toBeHidden();
-  await expect(page.locator("#editorFreeTextButton")).toHaveClass(/toggled/);
+  // Text is PDFLion's own tool, in which new text takes the favourite's settings.
+  await expect(page.locator("#pdflionEditorTextButton")).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("#editorFreeTextParamsToolbar")).toBeHidden();
-  await expect(page.locator("#editorFreeTextColor")).toHaveValue("#e64553");
-  await expect(page.locator("#editorFreeTextFontSize")).toHaveValue("24");
   await expect(items.nth(1)).toHaveAttribute("aria-checked", "true");
 
   // With the keys, as pdf.js's menus.

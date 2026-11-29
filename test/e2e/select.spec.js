@@ -235,7 +235,11 @@ test("the select tool's rectangle takes text boxes, and leaves what it doesn't r
   const file = path.join(await tempDir(), "pages.pdf");
   await writeLabelled(file, 1);
   const { page } = await pdflion([file]);
-  await page.locator("#editorFreeTextButton").click();
+  // One of pdf.js's own text boxes, as a file can have, whose tool PDFLion's replaces.
+  await page.evaluate(() =>
+    PDFViewerApplication.eventBus.dispatch("switchannotationeditormode", { source: null, mode: 3 }),
+  );
+  await expect.poll(() => page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(3);
   await page.mouse.click(...(await toWindow(page, 400, 650)));
   await page.keyboard.type("Hello");
   await page.keyboard.press("Escape");
@@ -281,8 +285,9 @@ test("Pencil, the eraser and the screenshot tool each turn the select tool off",
   await page.keyboard.press("Escape");
   expect((await editors(page)).map(({ type }) => type)).toEqual(["ink"]);
 
-  await page.locator("#editorFreeTextButton").click();
+  await page.locator("#pdflionEditorTextButton").click();
   await select.click();
+  await expect(page.locator("#pdflionEditorTextButton")).toHaveAttribute("aria-pressed", "false");
   await page.locator("#editorHighlightButton").click();
   await expect(select).toHaveAttribute("aria-pressed", "false");
 });
