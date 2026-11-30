@@ -390,6 +390,9 @@
    */
   const ANNOTATIONS_AS_THEY_ARE = 3;
 
+  /** `AnnotationMode.DISABLE` in src/shared/util.js: the page without annotations. */
+  const ANNOTATIONS_DISABLED = 0;
+
   /** The step of pdf.js's medium view, from which all favourites are in the ★ menu. */
   const MEDIUM_STEP = 2;
 
@@ -4814,6 +4817,11 @@
    * @property {number} minHeight in points: it's at least as high as its text
    * @property {string} name the annotation's NM, which it keeps
    * @property {string | null} replacing the NM of the annotation it edits
+   * @property {number[] | null} savedRect that annotation's Rect, which the
+   *   page still draws, and `cover` hides
+   * @property {HTMLCanvasElement | null} cover the page without annotations
+   *   over savedRect, while the box is open (coverSavedBox())
+   * @property {string | null} background #rrggbb, or null for none
    * @property {string | null} original the box as it was opened, as saved
    * @property {HTMLElement} root
    * @property {HTMLElement} content the contenteditable
@@ -4847,6 +4855,7 @@
    * @property {any} model
    * @property {number} width
    * @property {number} minHeight
+   * @property {string | null} background #rrggbb, or null for none
    */
 
   /**
@@ -4933,7 +4942,29 @@
     for (const name of ["scalechanging", "rotationchanging", "pagerendered"]) {
       app.eventBus.on(name, () => requestAnimationFrame(() => placeTextBox(app)));
     }
+    app.eventBus.on("pagerendered", () => requestAnimationFrame(() => keepSavedBoxCovered(app)));
+    app.eventBus.on("annotationlayerrendered", (/** @type {any} */ event) => hideTextPopups(event.source?.div));
     document.addEventListener("selectionchange", () => showTextState());
+  }
+
+  /**
+   * Keeps pdf.js from showing a text box's text again in a comment popup, as
+   * it does for a FreeText annotation with Contents or RC, which PDFLion's
+   * boxes have for other apps: a FreeText's text shows on the page already.
+   *
+   * @param {HTMLElement | undefined} page a page view's div
+   */
+  function hideTextPopups(page) {
+    const layer = page?.querySelector(".annotationLayer");
+    if (!layer) return;
+    for (const element of layer.querySelectorAll(".freeTextAnnotation[data-annotation-id]")) {
+      const id = element.getAttribute("data-annotation-id");
+      element.classList.remove("popupTriggerArea");
+      element.removeAttribute("aria-haspopup");
+      for (const popup of layer.querySelectorAll(".popupAnnotation")) {
+        if (popup.getAttribute("data-annotation-id") === `popup_${id}`) popup.classList.add("pdflionNoPopup");
+      }
+    }
   }
 
   /**
@@ -4955,6 +4986,8 @@
         model: saved.model,
         name: saved.name,
         replacing: saved.name,
+        savedRect: saved.rect,
+        background: saved.background,
       });
       return;
     }
@@ -4971,6 +5004,8 @@
       model: { blocks: [{ list: null, runs: [{ ...textStyle, text: "" }] }] },
       name: `pdflion-${crypto.randomUUID()}`,
       replacing: null,
+      savedRect: null,
+      background: null,
     });
   }
 
@@ -5005,11 +5040,14 @@
       minHeight: saved.minHeight,
       name: saved.name,
       replacing: saved.name,
-      original: JSON.stringify({ model: saved.model, x: x1, top: y2, width: saved.width, minHeight: saved.minHeight }),
+      savedRect: saved.rect,
+      background: saved.background,
+      original: originalOf(saved.model, x1, y2, saved.width, saved.minHeight, saved.background),
     });
-    box.root.classList.add("pdflionReplacing");
     showTextModel(box.content, saved.model);
+    showTextBackground(box);
     placeTextBox(app);
+    coverSavedBox(app, box);
     const range = document.createRange();
     range.selectNodeContents(box.content);
     range.collapse(false);
@@ -5110,6 +5148,7 @@
         model: window.PDFLionRichText.normalize(parsed.model),
         width: Number(parsed.width) > 0 ? Number(parsed.width) : Math.abs(x2 - x1),
         minHeight: Number(parsed.minHeight) >= 0 ? Number(parsed.minHeight) : 0,
+        background: window.PDFLionRichText.isColour(parsed.background) ? parsed.background.toLowerCase() : null,
       };
     } catch {
       return null;
@@ -5122,9 +5161,10 @@
    *
    * @param {any} app
    * @param {{ pageIndex: number, x: number, top: number, width: number, minHeight: number,
-   *   model: any, name: string, replacing: string | null }} options
+   *   model: any, name: string, replacing: string | null, savedRect: number[] | null,
+   *   background: string | null }} options
    */
-  function openTextBox(app, { pageIndex, x, top, width, minHeight, model, name, replacing }) {
+  function openTextBox(app, { pageIndex, x, top, width, minHeight, model, name, replacing, savedRect, background }) {
     const layer = uiManager(app)?.getLayer(pageIndex)?.div;
     if (!layer) return;
     const RichText = window.PDFLionRichText;
@@ -5146,7 +5186,7 @@
     const bar = addTextBar(app);
     const root = createElement(
       "div",
-      { className: `pdflionTextBox${replacing ? " pdflionReplacing" : ""}` },
+      { className: "pdflionTextBox" },
       content,
       ...handles,
       bar,
@@ -5160,14 +5200,19 @@
       minHeight,
       name,
       replacing,
-      original: replacing ? JSON.stringify({ model: normal, x, top, width, minHeight }) : null,
+      savedRect,
+      cover: null,
+      background,
+      original: replacing ? originalOf(normal, x, top, width, minHeight, background) : null,
       root,
       content,
       bar,
     };
     textBoxEdited = false;
     followTextBox(app, textBox, handles);
+    showTextBackground(textBox);
     placeTextBox(app);
+    coverSavedBox(app, textBox);
     content.focus({ preventScroll: true });
     const range = document.createRange();
     range.selectNodeContents(content);
@@ -5176,6 +5221,98 @@
     document.getSelection()?.addRange(range);
     showTextState();
     logAction("Text box", replacing ? "opened" : "new");
+  }
+
+  /**
+   * @param {any} model
+   * @param {number} x
+   * @param {number} top
+   * @param {number} width
+   * @param {number} minHeight
+   * @param {string | null} background
+   * @returns {string} a box as closeTextBox() compares it with how it was opened
+   */
+  function originalOf(model, x, top, width, minHeight, background) {
+    return JSON.stringify({ model, x, top, width, minHeight, background });
+  }
+
+  /**
+   * Hides the saved annotation an open box edits, which pdf.js draws in the
+   * page's canvas, as it can't make it an editor: a canvas over its Rect
+   * shows the page there rendered without annotations, below Pencil's
+   * drawings and the box. So the box can be moved off it, and have no
+   * background. Made again when the page is rendered anew, as at a zoom.
+   *
+   * @param {any} app
+   * @param {TextBox} box
+   */
+  async function coverSavedBox(app, box) {
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!box.savedRect || !view?.pdfPage || !view.div || textBox !== box) return;
+    const { viewport } = view;
+    const [x1, y1, x2, y2] = box.savedRect;
+    const [ax, ay] = viewport.convertToViewportPoint(x1, y1);
+    const [bx, by] = viewport.convertToViewportPoint(x2, y2);
+    // A pixel more each way, for the edges' antialiasing.
+    const x = Math.floor(Math.min(ax, bx)) - 1;
+    const y = Math.floor(Math.min(ay, by)) - 1;
+    const width = Math.ceil(Math.max(ax, bx)) + 1 - x;
+    const height = Math.ceil(Math.max(ay, by)) + 1 - y;
+    const ratio = window.devicePixelRatio || 1;
+    const canvas = createElement("canvas", { className: "pdflionTextCover", ariaHidden: "true" });
+    canvas.width = Math.max(1, Math.round(width * ratio));
+    canvas.height = Math.max(1, Math.round(height * ratio));
+    const key = `${viewport.scale}/${viewport.rotation}`;
+    canvas.dataset.key = key;
+    try {
+      await view.pdfPage.render({
+        canvasContext: canvas.getContext("2d"),
+        viewport: view.pdfPage.getViewport({
+          scale: viewport.scale * ratio,
+          rotation: viewport.rotation,
+          offsetX: -x * ratio,
+          offsetY: -y * ratio,
+        }),
+        annotationMode: ANNOTATIONS_DISABLED,
+        background: "white",
+      }).promise;
+    } catch (error) {
+      console.warn("Couldn't hide the saved text box:", error);
+      return;
+    }
+    // The box may have closed, or the page been zoomed, meanwhile.
+    if (textBox !== box || view.viewport.scale !== viewport.scale || view.viewport.rotation !== viewport.rotation) {
+      return;
+    }
+    setStyles(canvas, {
+      left: `${(100 * x) / viewport.width}%`,
+      top: `${(100 * y) / viewport.height}%`,
+      width: `${(100 * width) / viewport.width}%`,
+      height: `${(100 * height) / viewport.height}%`,
+    });
+    box.cover?.remove();
+    box.cover = canvas;
+    // Above the page's canvas, and below the drawings and the editing layer,
+    // which stack at 1 and 0 after it (overrides.css).
+    const wrapper = view.div.querySelector(".canvasWrapper");
+    if (wrapper) wrapper.after(canvas);
+    else view.div.prepend(canvas);
+  }
+
+  /**
+   * Covers the open box's saved annotation again if pdf.js rendered its page
+   * anew, at another zoom or turn, or after it dropped the cover.
+   *
+   * @param {any} app
+   */
+  function keepSavedBoxCovered(app) {
+    const box = textBox;
+    if (!box?.savedRect) return;
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!view?.div) return;
+    const key = `${view.viewport.scale}/${view.viewport.rotation}`;
+    if (box.cover?.dataset.key === key && view.div.contains(box.cover)) return;
+    coverSavedBox(app, box);
   }
 
   /**
@@ -5311,6 +5448,7 @@
       width: `${box.width}px`,
       minHeight: `${box.minHeight}px`,
       transform: `scale(${scale})`,
+      backgroundColor: box.background ?? "transparent",
     });
     setStyles(root, {
       left: `${(100 * (box.x - left)) / width}%`,
@@ -5349,18 +5487,19 @@
     closeTextMenus();
     const RichText = window.PDFLionRichText;
     const model = RichText.withoutCarets(readTextModel(box.content));
-    const { x, top, width } = box;
+    const { x, top, width, background } = box;
     const minHeight = Math.min(box.minHeight, Math.max(box.content.offsetHeight, 0));
     box.root.remove();
     textBoxEdited = false;
-    const json = JSON.stringify({ model, x, top, width, minHeight: box.minHeight });
+    const json = originalOf(model, x, top, width, box.minHeight, background);
     const empty = RichText.isEmpty(model);
     if (json === box.original || (empty && !box.replacing)) {
+      box.cover?.remove();
       updateEdited(app);
       logAction("Text box", "closed, unchanged");
       return textSaved;
     }
-    const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight) };
+    const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight), background };
     textSaved = textSaved.then(async () => {
       while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
       const changed = await runPageChange(app, () =>
@@ -5375,6 +5514,9 @@
         ),
       );
       logAction("Text box", changed ? (empty ? "removed" : "saved") : "not saved");
+      // Kept till now, so that the saved box doesn't show where it was
+      // while the document changes.
+      box.cover?.remove();
       updateEdited(app);
     });
     return textSaved;
@@ -5393,7 +5535,7 @@
    * @param {number} pageIndex
    * @param {TextBox} box
    * @param {any} model null to remove the box
-   * @param {{ x: number, top: number, width: number, minHeight: number }} geometry
+   * @param {{ x: number, top: number, width: number, minHeight: number, background: string | null }} geometry
    */
   async function writeTextBox(document, lib, pageIndex, box, model, geometry) {
     const RichText = window.PDFLionRichText;
@@ -5433,12 +5575,16 @@
       names[font] = `PLF${i}`;
       resources[`PLF${i}`] = fonts[font].ref;
     });
-    const operators = RichText.contentStream(
+    const drawn = RichText.contentStream(
       laid,
       height,
       (/** @type {string} */ value, /** @type {string} */ font) => fonts[font].encodeText(value).toString(),
       names,
     );
+    const { background } = geometry;
+    const operators = background
+      ? `${RichText.backgroundStream(background, geometry.width, height)}\n${drawn}`
+      : drawn;
     const appearance = context.flateStream(operators, {
       Type: "XObject",
       Subtype: "Form",
@@ -5460,6 +5606,8 @@
         [...RichText.richTextXhtml(shown)].map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join(""),
       ),
       Border: [0, 0, 0],
+      // A FreeText's background, for apps that draw it anew.
+      ...(background ? { C: RichText.rgb(background) } : {}),
       AP: { N: context.register(appearance) },
       [TEXT_KEY]: lib.PDFHexString.fromText(JSON.stringify({ version: 1, model: shown, ...geometry })),
     });
@@ -5774,6 +5922,17 @@
       }),
     );
     colour.setAttribute("aria-haspopup", "true");
+    const background = button("background", t("textBackground"), () =>
+      toggleTextMenu(background, [NO_BACKGROUND, ...RichText.BACKGROUNDS], (value) => {
+        if (!textBox) return;
+        textBox.background = value === NO_BACKGROUND ? null : value;
+        showTextBackground(textBox);
+        textBoxEdited = true;
+        updateEdited(app);
+        placeTextBox(app);
+      }),
+    );
+    background.setAttribute("aria-haspopup", "true");
     const size = button("size", t("textSize"), () =>
       toggleTextMenu(size, RichText.SIZES.map(String), (value) => {
         textStyle.size = Number(value);
@@ -5796,6 +5955,7 @@
       command("italic", t("textItalic")),
       command("underline", t("textUnderline")),
       colour,
+      background,
       size,
       command("bulleted", t("textBulleted")),
       command("numbered", t("textNumbered")),
@@ -5810,25 +5970,33 @@
     return bar;
   }
 
-  /** @type {HTMLElement | null} the colour or size menu the bar has open */
+  /** @type {HTMLElement | null} the colour, background or size menu the bar has open */
   let textMenu = null;
+
+  /** The background menu's first item, for none. */
+  const NO_BACKGROUND = "none";
 
   /**
    * Opens a menu of colours or sizes below a button of the bar, or closes it.
    *
    * @param {HTMLElement} anchor
-   * @param {string[]} values #rrggbb or sizes
+   * @param {string[]} values #rrggbb, with NO_BACKGROUND among them for
+   *   backgrounds, or sizes
    * @param {(value: string) => void} choose
    */
   function toggleTextMenu(anchor, values, choose) {
     const open = textMenu?.dataset.for === anchor.id;
     closeTextMenus();
     if (open || !textBox) return;
-    const colours = values[0]?.startsWith("#");
+    const colours = values.some((value) => value.startsWith("#"));
     const items = values.map((value) => {
       const item = createElement("button", { type: "button", className: "pdflionTextMenuItem", tabIndex: -1 });
       item.setAttribute("role", "menuitem");
-      if (colours) {
+      if (value === NO_BACKGROUND) {
+        item.classList.add("pdflionNone");
+        item.setAttribute("aria-label", t("textNoBackground"));
+        item.title = t("textNoBackground");
+      } else if (colours) {
         item.style.setProperty("--swatch", value);
         item.setAttribute("aria-label", value);
         item.title = value;
@@ -5898,6 +6066,14 @@
     if (size) size.textContent = String(style.size);
     const colour = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-colour"));
     colour?.style.setProperty("--swatch", style.color);
+    showTextBackground(box);
+  }
+
+  /** @param {TextBox} box shows its background on its bar's button */
+  function showTextBackground(box) {
+    const button = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-background"));
+    button?.style.setProperty("--swatch", box.background ?? "transparent");
+    button?.classList.toggle("pdflionNone", !box.background);
   }
 
   /**

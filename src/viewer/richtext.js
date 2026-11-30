@@ -43,6 +43,9 @@
   /** The colours the box offers, as #rrggbb. */
   const COLOURS = ["#000000", "#5f6368", "#d93025", "#e37400", "#188038", "#1a73e8", "#9334e6", "#ffffff"];
 
+  /** The backgrounds the box offers besides none, as #rrggbb: white and light tints. */
+  const BACKGROUNDS = ["#ffffff", "#f1f3f4", "#fef7cd", "#fce8e6", "#e6f4ea", "#e8f0fe", "#f3e8fd"];
+
   /** The standard PDF fonts a style draws in, by bold and italic. */
   const FONTS = Object.freeze({
     regular: "Helvetica",
@@ -304,6 +307,17 @@
       }
     }
     return operators.join("\n");
+  }
+
+  /**
+   * @param {string} colour #rrggbb
+   * @param {number} width
+   * @param {number} height
+   * @returns {string} the operators that fill a box's background, from the
+   *   origin, before its text
+   */
+  function backgroundStream(colour, width, height) {
+    return `${rgb(colour).map(number).join(" ")} rg 0 0 ${number(width)} ${number(height)} re f`;
   }
 
   /** @param {number} value @returns {string} as PDF writes numbers, without needless digits */
@@ -575,12 +589,14 @@
     styleAt,
     toggleList,
     withoutCarets,
+    BACKGROUNDS,
     COLOURS,
     DEFAULT_SIZE,
     FONTS,
     LINE_HEIGHT,
     LIST_INDENT,
     SIZES,
+    backgroundStream,
     contentStream,
     fontOf,
     isColour,
@@ -589,6 +605,7 @@
     makeRun,
     normalize,
     plainText,
+    rgb,
     richTextXhtml,
     boxStyle,
   });

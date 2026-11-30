@@ -1946,9 +1946,27 @@ dialog .buttonRow {
   }
 }
 
-/* Over the saved box it was opened from, which the page still draws. */
-.pdflionReplacing .pdflionTextContent {
-  background-color: #ffffff;
+/*
+ * While a box is open, its page's editing layer stacks above Pencil's
+ * drawings, which otherwise cover the box's handles and bar.
+ */
+#viewerContainer .page .annotationEditorLayer:has(> .pdflionTextBox) {
+  z-index: 2;
+}
+
+/*
+ * The page without annotations, over the saved box an open box edits, which
+ * pdf.js still draws in the page's canvas (coverSavedBox()).
+ */
+.pdflionTextCover {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* A FreeText's text shows on the page: no popup shows it again (hideTextPopups()). */
+.annotationLayer .popupAnnotation.pdflionNoPopup {
+  display: none !important;
 }
 
 .pdflionTextHandle {
@@ -2042,6 +2060,30 @@ dialog .buttonRow {
 .pdflionText-colour::before {
   content: "A";
   border-bottom: 4px solid var(--swatch, #000000);
+}
+
+/* A swatch of the box's background, struck through for none. */
+.pdflionText-background::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background-color: var(--swatch, transparent);
+}
+
+/* Pseudo-elements can't go in :is(). */
+.pdflionText-background.pdflionNone::before,
+.pdflionTextColours .pdflionTextMenuItem.pdflionNone {
+  background-image: linear-gradient(
+    to top right,
+    transparent calc(50% - 1px),
+    #d93025 calc(50% - 1px),
+    #d93025 calc(50% + 1px),
+    transparent calc(50% + 1px)
+  );
 }
 
 /* The size's number shows, rather than a glyph. */
