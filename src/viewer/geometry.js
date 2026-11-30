@@ -1,5 +1,5 @@
 /**
- * Geometry for the eraser, the select tool's rectangle, and Pencil's straight
+ * Geometry for the eraser, the select tool's rectangle and freeform shape, and Pencil's straight
  * lines and shapes. A stroke is a flat list of x, y pairs in PDF coordinates, as pdf.js's
  * ink editors give them (`serialize(true).paths.points`), and the eraser is a
  * circle.
@@ -103,6 +103,118 @@
       if (inside(ax, ay) || inside(bx, by) || crossesBox(ax, ay, bx, by, x1, y1, x2, y2)) {
         return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a stroke's ink reaches into a shape drawn by hand, as the select
+   * tool's freeform selection takes it: a point of it inside, or a segment
+   * across the shape's outline, which closes from its last point to its first.
+   *
+   * @param {Points} stroke
+   * @param {Points} shape its outline
+   * @returns {boolean}
+   */
+  function hitsShape(stroke, shape) {
+    const count = pointCount(stroke);
+    if (pointCount(shape) < 3) return false;
+    for (let i = 0; i < count; i++) {
+      if (insideShape(stroke[2 * i], stroke[2 * i + 1], shape)) return true;
+    }
+    for (let i = 0; i < count - 1; i++) {
+      if (crossesOutline(...segment(stroke, i), shape)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a box overlaps a shape drawn by hand, as the select tool's
+   * freeform selection takes a text box or an image: a corner of it inside
+   * the shape, a point of the shape inside it, or a side across the outline.
+   *
+   * @param {ArrayLike<number>} box x1, y1, x2, y2, the lower corner first
+   * @param {Points} shape its outline
+   * @returns {boolean}
+   */
+  function boxHitsShape(box, shape) {
+    if (pointCount(shape) < 3) return false;
+    const [x1, y1, x2, y2] = [box[0], box[1], box[2], box[3]];
+    const corners = [x1, y1, x2, y1, x2, y2, x1, y2, x1, y1];
+    if (insideShape(x1, y1, shape)) return true;
+    for (let i = 0; i < pointCount(shape); i++) {
+      const [x, y] = [shape[2 * i], shape[2 * i + 1]];
+      if (x >= x1 && x <= x2 && y >= y1 && y <= y2) return true;
+    }
+    for (let i = 0; i < 4; i++) {
+      if (crossesOutline(...segment(corners, i), shape)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param {number} x
+   * @param {number} y
+   * @param {Points} shape its outline, closed from its last point to its first
+   * @returns {boolean} whether the point is inside it, by the even-odd rule,
+   *   as a ray from it crosses the outline
+   */
+  function insideShape(x, y, shape) {
+    const count = pointCount(shape);
+    let inside = false;
+    for (let i = 0, j = count - 1; i < count; j = i++) {
+      const [xi, yi, xj, yj] = [shape[2 * i], shape[2 * i + 1], shape[2 * j], shape[2 * j + 1]];
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+
+  /**
+   * @returns {boolean} whether the segment from a to b crosses a side of the
+   *   shape's outline, closed from its last point to its first
+   */
+  function crossesOutline(
+    /** @type {number} */ ax,
+    /** @type {number} */ ay,
+    /** @type {number} */ bx,
+    /** @type {number} */ by,
+    /** @type {Points} */ shape,
+  ) {
+    const count = pointCount(shape);
+    for (let i = 0, j = count - 1; i < count; j = i++) {
+      const [cx, cy, dx, dy] = [shape[2 * j], shape[2 * j + 1], shape[2 * i], shape[2 * i + 1]];
+      if (segmentsCross(ax, ay, bx, by, cx, cy, dx, dy)) return true;
+    }
+    return false;
+  }
+
+  /** @returns {boolean} whether the segments a–b and c–d cross or touch */
+  function segmentsCross(
+    /** @type {number} */ ax,
+    /** @type {number} */ ay,
+    /** @type {number} */ bx,
+    /** @type {number} */ by,
+    /** @type {number} */ cx,
+    /** @type {number} */ cy,
+    /** @type {number} */ dx,
+    /** @type {number} */ dy,
+  ) {
+    const side = (
+      /** @type {number} */ px,
+      /** @type {number} */ py,
+      /** @type {number} */ qx,
+      /** @type {number} */ qy,
+      /** @type {number} */ rx,
+      /** @type {number} */ ry,
+    ) => Math.sign((qx - px) * (ry - py) - (qy - py) * (rx - px));
+    const [d1, d2] = [side(cx, cy, dx, dy, ax, ay), side(cx, cy, dx, dy, bx, by)];
+    const [d3, d4] = [side(ax, ay, bx, by, cx, cy), side(ax, ay, bx, by, dx, dy)];
+    if (d1 !== d2 && d3 !== d4 && d1 * d2 <= 0 && d3 * d4 <= 0) return true;
+    // In a line with each other: whether they overlap.
+    if (d1 === 0 && d2 === 0) {
+      const within = (/** @type {number} */ p, /** @type {number} */ q, /** @type {number} */ r, /** @type {number} */ s) =>
+        Math.max(Math.min(p, q), Math.min(r, s)) <= Math.min(Math.max(p, q), Math.max(r, s));
+      return within(ax, bx, cx, dx) && within(ay, by, cy, dy);
     }
     return false;
   }
@@ -679,6 +791,8 @@
     distanceToPolyline,
     hitsStroke,
     hitsBox,
+    hitsShape,
+    boxHitsShape,
     cutStroke,
   });
 })();

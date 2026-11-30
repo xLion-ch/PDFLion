@@ -206,6 +206,9 @@
    */
   const CLICK_SLOP = 4;
 
+  /** The namespace of the SVG elements the bridge makes. */
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
   /** How near a press must come to a drawing's ink to take it, in CSS pixels. */
   const PICK_RADIUS = 6;
 
@@ -625,6 +628,24 @@
 
   /** @type {HTMLElement | null} the rectangle a drag of them shows */
   let marquee = null;
+
+  /** @type {SVGSVGElement | null} the shape a freeform selection draws */
+  let lasso = null;
+
+  /**
+   * @typedef {object} SelectSettings as main keeps them for every tab
+   * @property {"rectangle" | "freeform"} mode what the select tool's drag
+   *   selects by: a rectangle, or a shape drawn by hand
+   */
+
+  /** @type {SelectSettings} */
+  let selectSettings = { mode: "rectangle" };
+
+  /**
+   * @type {{ box: HTMLElement, modes: Record<SelectSettings["mode"], HTMLInputElement> } | null}
+   *   the select tool's option box, and its modes
+   */
+  let selectOptions = null;
 
   /**
    * @typedef {object} AreaDrag a drag of the select or screenshot tool
@@ -4258,19 +4279,20 @@
 
   /**
    * Follows the tool settings main keeps for every tab, which it sends each
-   * tab after every change: the eraser's, pen-only drawing, and the
-   * favourites.
+   * tab after every change: the eraser's, the select tool's, pen-only
+   * drawing, and the favourites.
    *
    * @param {any} app
    * @returns {Promise<void>} once main has first sent them
    */
   function followToolSettings(app) {
     /**
-     * @param {{ eraser: EraserSettings, penOnly: boolean, penOnlyChosen: boolean,
-     *   favourites: Favourite[] }} settings
+     * @param {{ eraser: EraserSettings, select?: SelectSettings, penOnly: boolean,
+     *   penOnlyChosen: boolean, favourites: Favourite[] }} settings
      */
     const show = (settings) => {
       showEraser(settings.eraser);
+      showSelect(settings.select);
       showPenOnly(settings);
       favourites = settings.favourites;
       showFavourites(app);
@@ -4788,10 +4810,78 @@
     };
     const select = tool("select", "pdflionEditorSelect", t("selectTool"));
     const screenshot = tool("screenshot", "pdflionEditorScreenshot", t("screenshotTool"));
+    selectOptions = addSelectOptions(select.button, select.container);
     after.after(select.container, screenshot.container);
     marquee = createElement("div", { id: "pdflionMarquee", hidden: true });
     outerContainer.append(marquee);
     return { select: select.button, screenshot: screenshot.button };
+  }
+
+  /**
+   * Adds the select tool's option box, which shows while it's on, as the
+   * eraser's does: whether a drag selects what a rectangle reaches, or what
+   * a shape drawn by hand around it does, as main keeps it for every tab.
+   *
+   * @param {HTMLButtonElement} button the tool's
+   * @param {HTMLElement} container the button's
+   * @returns {{ box: HTMLElement, modes: Record<SelectSettings["mode"], HTMLInputElement> }}
+   */
+  function addSelectOptions(button, container) {
+    button.setAttribute("aria-haspopup", "true");
+    button.setAttribute("aria-controls", "pdflionEditorSelectParamsToolbar");
+    /**
+     * @param {SelectSettings["mode"]} mode
+     * @param {string} text
+     * @param {string} title
+     */
+    const modeChoice = (mode, text, title) => {
+      const input = createElement("input", { type: "radio", name: "pdflionSelectMode", value: mode });
+      input.addEventListener("change", () => storeSelect({ mode }));
+      return { input, label: createElement("label", { className: "pdflionEraserMode", title }, input, text) };
+    };
+    const rectangle = modeChoice("rectangle", t("selectRectangle"), t("selectRectangleTitle"));
+    const freeform = modeChoice("freeform", t("selectFreeform"), t("selectFreeformTitle"));
+    rectangle.input.checked = true;
+    const box = createElement(
+      "div",
+      {
+        id: "pdflionEditorSelectParamsToolbar",
+        className: "editorParamsToolbar hidden doorHangerRight",
+      },
+      createElement(
+        "div",
+        { className: "editorParamsToolbarContainer" },
+        createElement(
+          "div",
+          { className: "editorParamsSetter", role: "radiogroup", ariaLabel: t("selectBy") },
+          rectangle.label,
+          freeform.label,
+        ),
+      ),
+    );
+    container.append(box);
+    return { box, modes: { rectangle: rectangle.input, freeform: freeform.input } };
+  }
+
+  /**
+   * Shows the select tool's settings, as main sends them.
+   *
+   * @param {SelectSettings | undefined} settings
+   */
+  function showSelect(settings) {
+    selectSettings = settings?.mode === "freeform" ? { mode: "freeform" } : { mode: "rectangle" };
+    if (selectOptions) selectOptions.modes[selectSettings.mode].checked = true;
+  }
+
+  /**
+   * Has main keep the select tool's settings, which it sends every tab.
+   *
+   * @param {SelectSettings} settings
+   */
+  function storeSelect(settings) {
+    selectSettings = settings;
+    logAction("Select by", settings.mode);
+    window.pdflion.setToolSettings({ select: settings });
   }
 
   /**
@@ -6210,6 +6300,8 @@
       button.classList.toggle("toggled", areaTool === name);
       button.setAttribute("aria-pressed", String(areaTool === name));
     }
+    selectOptions?.box.classList.toggle("hidden", areaTool !== "select");
+    areaButtons?.select.setAttribute("aria-expanded", String(areaTool === "select"));
     showActiveTool();
     pencilLine = null;
     scheduleLineEnds();
@@ -6493,6 +6585,10 @@
     const box = marquee;
     if (!page || !ui || !box) return;
     const tool = areaTool;
+    if (tool === "select" && selectSettings.mode === "freeform") {
+      drawLasso(app, page, down);
+      return;
+    }
     const bounds = page.getBoundingClientRect();
     /** @returns {number[]} the place, kept on the page */
     const clamp = (/** @type {number} */ x, /** @type {number} */ y) => [
@@ -6518,6 +6614,114 @@
         }
       },
     });
+  }
+
+  /**
+   * Draws the shape a freeform selection's drag makes by hand, on the page it
+   * started on, closed from its end back to its start, and then selects what
+   * it reaches, adding to the selection with Shift or ⌘. A click clears the
+   * selection, as the rectangle's does.
+   *
+   * @param {any} app
+   * @param {HTMLElement} page
+   * @param {PointerEvent} down
+   */
+  function drawLasso(app, page, down) {
+    const ui = uiManager(app);
+    const shape = lasso ?? addLasso();
+    const path = shape?.firstElementChild;
+    if (!ui || !shape || !path) return;
+    const bounds = page.getBoundingClientRect();
+    /** @returns {number[]} the place, kept on the page */
+    const clamp = (/** @type {number} */ x, /** @type {number} */ y) => [
+      Math.min(Math.max(x, bounds.left), bounds.right),
+      Math.min(Math.max(y, bounds.top), bounds.bottom),
+    ];
+    /** @type {number[]} x, y pairs in the window */
+    const points = clamp(down.clientX, down.clientY);
+    let [left, top, right, bottom] = [points[0], points[1], points[0], points[1]];
+    const show = () => {
+      let d = `M${points[0]} ${points[1]}`;
+      for (let i = 2; i < points.length; i += 2) d += `L${points[i]} ${points[i + 1]}`;
+      path.setAttribute("d", `${d}Z`);
+      shape.style.display = "";
+    };
+    followAreaDrag(down, {
+      move(event) {
+        const events = event.getCoalescedEvents?.() ?? [];
+        for (const { clientX, clientY } of events.length > 0 ? events : [event]) {
+          const [x, y] = clamp(clientX, clientY);
+          const [lastX, lastY] = points.slice(-2);
+          if (Math.hypot(x - lastX, y - lastY) < 1) continue;
+          points.push(x, y);
+          [left, top] = [Math.min(left, x), Math.min(top, y)];
+          [right, bottom] = [Math.max(right, x), Math.max(bottom, y)];
+        }
+        show();
+      },
+      end(cancelled) {
+        shape.style.display = "none";
+        path.removeAttribute("d");
+        if (cancelled) return;
+        if (!addsToSelection(down)) commitDrawing(ui);
+        const big = Math.hypot(right - left, bottom - top) >= CLICK_SLOP;
+        if (big && points.length >= 6) selectInShape(app, page, points);
+      },
+    });
+  }
+
+  /** @returns {SVGSVGElement | null} the shape a freeform selection shows, made at its first */
+  function addLasso() {
+    const outerContainer = document.getElementById("outerContainer");
+    if (!outerContainer) return null;
+    lasso = document.createElementNS(SVG_NS, "svg");
+    lasso.id = "pdflionLasso";
+    lasso.setAttribute("aria-hidden", "true");
+    lasso.append(document.createElementNS(SVG_NS, "path"));
+    lasso.style.display = "none";
+    outerContainer.append(lasso);
+    return lasso;
+  }
+
+  /**
+   * Selects the drawings, highlights, text boxes and images a shape drawn
+   * by hand on a page reaches, adding them to the selection.
+   *
+   * @param {any} app
+   * @param {HTMLElement} page
+   * @param {number[]} points the shape's outline, x, y pairs in the window
+   */
+  function selectInShape(app, page, points) {
+    const ui = uiManager(app);
+    const pageIndex = Number(page.dataset.pageNumber) - 1;
+    const view = app.pdfViewer.getPageView(pageIndex);
+    if (!ui || view?.div !== page || !view.viewport) return;
+    const { left, top } = page.getBoundingClientRect();
+    const shape = [];
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      shape.push(
+        ...view.viewport.convertToPdfPoint(
+          points[i] - left - page.clientLeft,
+          points[i + 1] - top - page.clientTop,
+        ),
+      );
+    }
+    const geometry = window.PDFLionGeometry;
+    let count = 0;
+    for (const editor of selectableEditors(app, pageIndex)) {
+      if (editor.isSelected) continue;
+      const own = boxOf(editor);
+      const drawing = own ? null : drawingOfEditor(editor);
+      const reached = own
+        ? geometry.boxHitsShape(own, shape)
+        : !!drawing &&
+          (drawing.quads.some((quad) => geometry.boxHitsShape(quad, shape)) ||
+            drawing.strokes.some((stroke) => geometry.hitsShape(stroke, shape)));
+      if (!reached) continue;
+      ui.toggleSelected(editor);
+      count++;
+    }
+    logAction("Selected", `freeform, ${count}`);
   }
 
   /**

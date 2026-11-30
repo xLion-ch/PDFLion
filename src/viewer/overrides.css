@@ -469,9 +469,10 @@
 
 /*
  * The eraser (bridge.js), in its option box: Line and Object, as labelled
- * radio buttons, and its size.
+ * radio buttons, and its size. The select tool's has Rectangle and Freeform.
  */
-#pdflionEditorEraserParamsToolbar .editorParamsSetter[role="radiogroup"] {
+:is(#pdflionEditorEraserParamsToolbar, #pdflionEditorSelectParamsToolbar)
+  .editorParamsSetter[role="radiogroup"] {
   justify-content: flex-start;
   gap: 16px;
 }
@@ -610,6 +611,25 @@
   /* A screenshot flashes as it's copied. */
   &.pdflionFlash {
     animation: pdflionFlash 400ms ease-out forwards;
+  }
+}
+
+/* The shape a freeform selection draws by hand, in the window's pixels. */
+#pdflionLasso {
+  position: fixed;
+  inset: 0;
+  z-index: 100001;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+
+  > path {
+    fill: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
+    stroke: var(--md-sys-color-primary);
+    stroke-width: 1px;
+    stroke-dasharray: 4 3;
+    stroke-linejoin: round;
   }
 }
 
@@ -1868,6 +1888,11 @@ dialog .buttonRow {
 
   #pdflionMarquee {
     border-color: Highlight;
+  }
+
+  #pdflionLasso > path {
+    fill: none;
+    stroke: Highlight;
   }
 
   .pdflionLineEnd {

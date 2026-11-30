@@ -17,7 +17,17 @@ function loadGeometry() {
   return page.PDFLionGeometry;
 }
 
-const { isStraight, recognizeShape, resample, distanceToPolyline, hitsStroke, hitsBox, cutStroke } =
+const {
+  isStraight,
+  recognizeShape,
+  resample,
+  distanceToPolyline,
+  hitsStroke,
+  hitsBox,
+  hitsShape,
+  boxHitsShape,
+  cutStroke,
+} =
   loadGeometry();
 
 /**
@@ -252,6 +262,42 @@ describe("hitsBox", () => {
   it("takes a dot in the box, and leaves one outside", () => {
     assert.equal(hitsBox([150, 150], box, 0), true);
     assert.equal(hitsBox([250, 150], box, 0), false);
+  });
+});
+
+describe("hitsShape", () => {
+  // An L, drawn by hand: its inner corner at 100, 100.
+  const shape = [0, 0, 200, 0, 200, 100, 100, 100, 100, 200, 0, 200];
+
+  it("takes a stroke with a point inside", () => {
+    assert.equal(hitsShape([50, 50, 300, 300], shape), true);
+  });
+
+  it("takes a stroke across the outline without a point inside", () => {
+    assert.equal(hitsShape([150, -50, 150, 300], shape), true);
+  });
+
+  it("leaves a stroke in the L's notch, outside the shape", () => {
+    assert.equal(hitsShape([150, 150, 180, 180], shape), false);
+    assert.equal(hitsShape([150, 150], shape), false);
+  });
+
+  it("takes nothing with fewer than three points of outline", () => {
+    assert.equal(hitsShape([50, 50], [0, 0, 100, 100]), false);
+  });
+});
+
+describe("boxHitsShape", () => {
+  const shape = [0, 0, 200, 0, 200, 100, 100, 100, 100, 200, 0, 200];
+
+  it("takes a box inside, one across the outline, and one around the shape", () => {
+    assert.equal(boxHitsShape([20, 20, 40, 40], shape), true);
+    assert.equal(boxHitsShape([150, 50, 300, 60], shape), true);
+    assert.equal(boxHitsShape([-10, -10, 300, 300], shape), true);
+  });
+
+  it("leaves a box in the notch", () => {
+    assert.equal(boxHitsShape([120, 120, 180, 180], shape), false);
   });
 });
 

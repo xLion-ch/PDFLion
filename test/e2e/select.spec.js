@@ -229,6 +229,42 @@ test("the select tool's rectangle selects drawings, which a drag moves and Delet
   expect(await page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(0);
 });
 
+test("the select tool's freeform shape selects what it goes round, and its mode is kept for every tab", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { page } = await pdflion([file]);
+  await drawStroke(page, [[100, 650], [200, 660]]);
+  await drawStroke(page, [[300, 650], [400, 660]]);
+  await page.locator("#pdflionEditorSelectButton").click();
+  const options = page.locator("#pdflionEditorSelectParamsToolbar");
+  await expect(options).toBeVisible();
+  await expect(options.getByRole("radio", { name: "Rectangle" })).toBeChecked();
+  await options.getByText("Freeform").click();
+
+  // A loop round the first, whose box the second's corner would reach.
+  const loop = [[80, 690], [150, 700], [230, 680], [240, 630], [150, 620], [80, 630], [80, 690]];
+  await drag(page, loop);
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([true, false]);
+  await expect(page.locator("#pdflionLasso")).toBeHidden();
+
+  // Shift adds, and a click elsewhere clears.
+  await page.keyboard.down("Shift");
+  await drag(page, loop.map(([x, y]) => [x + 200, y]));
+  await page.keyboard.up("Shift");
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([true, true]);
+  await page.mouse.click(...(await toWindow(page, 300, 560)));
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([false, false]);
+
+  // Kept, as the eraser's settings are.
+  await expect
+    .poll(() => page.evaluate(() => window.pdflion.getToolSettings().then((settings) => settings.select)))
+    .toEqual({ mode: "freeform" });
+  await page.locator("#editorInkButton").click();
+  await expect(options).toBeHidden();
+});
+
 test("the select tool's rectangle takes text boxes, and leaves what it doesn't reach", async ({
   pdflion,
 }) => {

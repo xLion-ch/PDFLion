@@ -257,6 +257,32 @@ test("the page's own menu copies drawings and a highlight together, and pastes t
   }
 });
 
+test("the select tool's freeform shape, drawn with a pen, selects what it goes round", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame, 0.3);
+  await frame.waitForTimeout(600);
+  await drawStroke(page, frame, 0.6);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(2);
+  await frame.locator("#pdflionEditorSelectParamsToolbar").getByText("Freeform").click();
+
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 31 };
+  const loop = [[0.05, 0.22], [0.3, 0.2], [0.48, 0.24], [0.5, 0.4], [0.25, 0.42], [0.04, 0.38]];
+  await dispatch(frame, FIRST_PAGE, [
+    { ...pen, type: "pointerdown", at: loop[0] },
+    ...loop.slice(1).map((at) => ({ ...pen, type: /** @type {const} */ ("pointermove"), at })),
+    { ...pen, type: "pointerup", at: loop.at(-1) },
+  ]);
+  await expect.poll(async () => (await editors(frame)).map(({ selected }) => selected)).toEqual([true, false]);
+
+  // The shell keeps it, for the other tabs and the next launch.
+  await expect
+    .poll(() => frame.evaluate(() => window.pdflion.getToolSettings().then((settings) => settings?.select)))
+    .toEqual({ mode: "freeform" });
+});
+
 test("Insert Page and a paste keep the tool that's on, and a screenshot copies after them", async ({ page }) => {
   await openAppExplained(page);
   await openFromHome(page, [TRACEMONKEY]);

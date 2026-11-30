@@ -1,6 +1,6 @@
 /**
  * The tool settings PDFLion remembers, which every tab shares: the eraser's
- * mode and size, whether only a pen draws, and whether that was ever chosen,
+ * mode and size, how the select tool selects, whether only a pen draws, and whether that was ever chosen,
  * and the favourites, each a drawing tool with its settings.
  * They come from the viewer, whose messages main checks, and from
  * state.json, which an earlier version or a hand edit may have left, so this
@@ -24,6 +24,17 @@ const ERASER_SIZE = { min: 2, max: 50 };
 /** @type {Readonly<EraserSettings>} */
 export const DEFAULT_ERASER = Object.freeze({ mode: "object", size: 10 });
 
+/** How the select tool selects: what a rectangle reaches, or a shape drawn by hand. */
+const SELECT_MODES = ["rectangle", "freeform"];
+
+/**
+ * @typedef {object} SelectSettings
+ * @property {"rectangle" | "freeform"} mode
+ */
+
+/** @type {Readonly<SelectSettings>} */
+export const DEFAULT_SELECT = Object.freeze({ mode: "rectangle" });
+
 /**
  * The settings a favourite has besides its colour, for each drawing tool,
  * with the ranges of pdf.js's inputs for them in web/viewer.html:
@@ -38,7 +49,7 @@ const TOOLS = {
 };
 
 /** What the viewer may change, any of them at once. */
-const SETTINGS = ["eraser", "penOnly", "favourites"];
+const SETTINGS = ["eraser", "select", "penOnly", "favourites"];
 
 /**
  * Far more than anyone saves. It only keeps the messages and state.json
@@ -60,6 +71,7 @@ export const MAX_FAVOURITES = 500;
 /**
  * @typedef {object} ToolSettings
  * @property {EraserSettings} eraser
+ * @property {SelectSettings} select
  * @property {boolean} penOnly whether only a pen draws in the drawing tools,
  *   while fingers scroll and zoom, as iPadOS's "Only Draw with Apple Pencil"
  * @property {boolean} penOnlyChosen whether pen-only drawing was ever turned
@@ -79,6 +91,17 @@ export function parseEraser(value) {
   if (typeof mode !== "string" || !ERASER_MODES.includes(mode)) return null;
   if (!isInRange(size, ERASER_SIZE.min, ERASER_SIZE.max)) return null;
   return { mode: /** @type {EraserSettings["mode"]} */ (mode), size };
+}
+
+/**
+ * @param {unknown} value
+ * @returns {SelectSettings | null}
+ */
+export function parseSelect(value) {
+  if (!isRecord(value)) return null;
+  const { mode } = value;
+  if (typeof mode !== "string" || !SELECT_MODES.includes(mode)) return null;
+  return { mode: /** @type {SelectSettings["mode"]} */ (mode) };
 }
 
 /**
@@ -117,7 +140,8 @@ export function parseFavourites(value) {
 }
 
 /**
- * Checks what the viewer sends to change: the eraser's settings, whether
+ * Checks what the viewer sends to change: the eraser's settings, the select
+ * tool's, whether
  * only a pen draws, the favourites, or several of them.
  *
  * @param {unknown} value
@@ -135,6 +159,11 @@ export function parseToolSettings(value) {
     if (!eraser) return null;
     settings.eraser = eraser;
   }
+  if (Object.hasOwn(value, "select")) {
+    const select = parseSelect(value.select);
+    if (!select) return null;
+    settings.select = select;
+  }
   if (Object.hasOwn(value, "penOnly")) {
     if (typeof value.penOnly !== "boolean") return null;
     settings.penOnly = value.penOnly;
@@ -149,21 +178,23 @@ export function parseToolSettings(value) {
 
 /**
  * Reads the tool settings as state.json stores them. Whatever's wrong is
- * left out: the eraser's settings fall back to the defaults, pen-only drawing
+ * left out: the eraser's and the select tool's settings fall back to the defaults, pen-only drawing
  * is off and unchosen unless it's on or chosen, and favourites that aren't
  * are dropped.
  *
- * @param {unknown} toolSettings the `toolSettings` key: `{ eraser, penOnly,
- *   penOnlyChosen }`
+ * @param {unknown} toolSettings the `toolSettings` key: `{ eraser, select,
+ *   penOnly, penOnlyChosen }`
  * @param {unknown} favourites the `favourites` key
  * @returns {ToolSettings}
  */
 export function readToolSettings(toolSettings, favourites) {
   const settings = isRecord(toolSettings) ? toolSettings : {};
   const eraser = parseEraser(settings.eraser);
+  const select = parseSelect(settings.select);
   const list = Array.isArray(favourites) ? favourites.map(parseFavourite) : [];
   return {
     eraser: eraser ?? { ...DEFAULT_ERASER },
+    select: select ?? { ...DEFAULT_SELECT },
     penOnly: settings.penOnly === true,
     penOnlyChosen: settings.penOnlyChosen === true,
     favourites: withoutRepeats(list.filter((favourite) => favourite !== null)).slice(
@@ -180,9 +211,10 @@ export function readToolSettings(toolSettings, favourites) {
  * @returns {ToolSettings} the settings with the changes, with pen-only
  *   drawing chosen once a change sets it
  */
-export function changeToolSettings(current, { eraser, penOnly, favourites }) {
+export function changeToolSettings(current, { eraser, select, penOnly, favourites }) {
   return {
     eraser: eraser ?? current.eraser,
+    select: select ?? current.select,
     penOnly: penOnly ?? current.penOnly,
     penOnlyChosen: current.penOnlyChosen || penOnly !== undefined,
     favourites: favourites ?? current.favourites,
