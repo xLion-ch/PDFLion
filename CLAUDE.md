@@ -304,6 +304,14 @@ For the Apple Pencil in the web app, and pens and touchscreens on the desktop, s
 - **Turning pages:** in Page Scrolling (`ScrollMode.PAGE`), a click or tap on the viewer's background beside the page goes to the previous or next page, and so does a finger's swipe across, at least 50 px within 800 ms (`followPageTurns()`). The swipe follows Touch Events, which go on while Safari pans, and leaves out the Pencil's own touches, a drawing tool fingers draw with, the eraser, and a page wider than the view.
 - **Touch targets:** with `(pointer: coarse)`, the toolbar's buttons stay 40 px at every step, and menu items and the eraser's modes are 44 px high. In the web app the strip's tabs and close buttons, Home's buttons, and the dialogs' and menus' items are 44 px too.
 
+## Page colours
+
+Original Colours, Sepia and Dark, in the ⋮ menu after pen-only drawing (`addPageColorItems()`), change how every tab shows its pages, never the document: printing, screenshots, Home's thumbnails and saving are untouched. The choice is a tool setting, `pageColors` in `tools.js`, the same in every tab, which settings files leave out.
+
+- `showPageColors()` puts `pdflionSepia` or `pdflionDark` on `#outerContainer`, and `overrides.css` gives the pages a paper colour, and a CSS filter to what shows on them: the canvas and the drawings' and highlights' SVGs in `.canvasWrapper`, each on its own, since a filter on `.canvasWrapper` would make it a stacking context, which the drawings must stack out of, and the annotation layer, images, pdf.js's text boxes, PDFLion's open text box and its cover, and the sidebar's thumbnails. Handles, bars and outlines keep their colours.
+- Sepia is `contrast() sepia() saturate() brightness()`, fitted so that white becomes the paper, black a dark brown, and colours stay recognisable. Dark is `invert(0.9) hue-rotate(180deg)`, which also inverts photos, and makes highlights blend with `screen`, as multiplying does before the inversion.
+- They're compositor filters, not SVG filters, so that scrolling stays smooth on an iPad. High contrast keeps pdf.js's own page colours.
+
 ## The zoom button
 
 pdf.js's zoom select, `#scaleSelect`, is hidden, and `#pdflionZoom` stands in its place (`addZoomMenu()`): a narrow button that shows a named zoom's icon, such as Page Width's, or else the percentage, with a menu like the ★ menu's of the select's choices, in pdf.js's words, the named ones with their icons. Choosing one picks it in the select, whose `change` pdf.js follows, and `followZoomMenu()` follows `scalechanging`.
@@ -331,7 +339,7 @@ The toolbar's width depends on the language, the page count, the favourites and 
 - Each of Pencil's strokes is a drawing of its own: `followPencilStrokes()` ends Pencil's drawing a task after each `pointerup`, after pdf.js has ended the stroke, unless another has started, and unselects it, and a new highlight too. So the eraser's Object mode, Undo and Redo take a stroke at a time. With any tool on, `overrides.css` shows Pencil's drawings and highlights without their box, outline, handles and toolbar, and lets presses through them, so that a stroke started over another draws rather than moving it. While Highlight or Pencil is on, text boxes, stamps and signatures let presses through as well, so that those tools mark over everything. They're left out of `.getElements` too, by which pdf.js finds what a double press is on, or a second stroke within 500 ms over a mark would go to editing it.
 - A click on the native menu gives the page no user activation, so `runCommand()` grants it for `COMMANDS_NEEDING_ACTIVATION`, such as Presentation Mode's `requestFullscreen()`.
 - Labels mark access keys with `&`, as in `&File`, which macOS drops. A literal `&` is `&&`.
-- File > Export Settings… and Import Settings… (`settingsfile.js`) work without a window, like New. A settings file (`backup.js`) holds the eraser's settings, pen-only drawing, the favourites and automatic updates. Importing asks first, replaces the settings the file has, and adds its favourites that aren't there yet (`addFavourites()`).
+- File > Export Settings… and Import Settings… (`settingsfile.js`) work without a window, like New. A settings file (`backup.js`) holds the eraser's settings, pen-only drawing, the favourites and automatic updates, not the select tool's mode or the page colours. Importing asks first, replaces the settings the file has, and adds its favourites that aren't there yet (`addFavourites()`).
 
 ## The action log
 

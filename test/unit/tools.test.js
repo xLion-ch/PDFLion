@@ -185,6 +185,15 @@ describe("tools parseToolSettings", () => {
     assert.equal(parseToolSettings({ select: undefined }), null);
   });
 
+  it("takes the pages' colours", () => {
+    for (const pageColors of ["original", "sepia", "dark"]) {
+      assert.deepEqual(parseToolSettings({ pageColors }), { pageColors });
+    }
+    for (const pageColors of ["night", "", null, true]) {
+      assert.equal(parseToolSettings({ pageColors }), null, String(pageColors));
+    }
+  });
+
   it("drops repeated favourites", () => {
     assert.deepEqual(parseToolSettings({ favourites: [text, text] }), { favourites: [text] });
   });
@@ -222,7 +231,7 @@ describe("tools readToolSettings", () => {
     const eraser = { mode: "line", size: 30 };
     assert.deepEqual(
       readToolSettings({ eraser, penOnly: true, penOnlyChosen: true }, [pencil, highlight]),
-      { eraser, select: DEFAULT_SELECT, penOnly: true, penOnlyChosen: true, favourites: [pencil, highlight] },
+      { eraser, select: DEFAULT_SELECT, pageColors: "original", penOnly: true, penOnlyChosen: true, favourites: [pencil, highlight] },
     );
   });
 
@@ -231,6 +240,7 @@ describe("tools readToolSettings", () => {
     assert.deepEqual(settings, {
       eraser: { mode: "object", size: 10 },
       select: { mode: "rectangle" },
+      pageColors: "original",
       penOnly: false,
       penOnlyChosen: false,
       favourites: [],
@@ -262,6 +272,13 @@ describe("tools readToolSettings", () => {
     assert.deepEqual(readToolSettings({ select: { mode: "freeform" } }, []).select, { mode: "freeform" });
     for (const toolSettings of [{ select: { mode: "lasso" } }, {}, undefined]) {
       assert.deepEqual(readToolSettings(toolSettings, []).select, DEFAULT_SELECT);
+    }
+  });
+
+  it("reads the pages' colours, and falls back to the original ones", () => {
+    assert.equal(readToolSettings({ pageColors: "dark" }, []).pageColors, "dark");
+    for (const pageColors of ["night", 1, undefined]) {
+      assert.equal(readToolSettings({ pageColors }, []).pageColors, "original");
     }
   });
 

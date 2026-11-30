@@ -836,6 +836,14 @@
   /** @type {HTMLButtonElement | null} pen-only drawing's item in the ⋮ menu */
   let penOnlyItem = null;
 
+  /** @typedef {"original" | "sepia" | "dark"} PageColors how the pages show */
+
+  /** @type {PageColors} as main keeps it for every tab: see showPageColors() */
+  let pageColors = "original";
+
+  /** @type {Partial<Record<PageColors, HTMLButtonElement>>} the page colours' items in the ⋮ menu */
+  let pageColorItems = {};
+
   /**
    * The pointer of the pen that's down on a page with one of PEN_TOOLS on,
    * or its eraser end with any tool, while it is.
@@ -1126,6 +1134,7 @@
       `${window.innerWidth} × ${window.innerHeight} px at ${window.devicePixelRatio}×`,
       `pointer ${coarse ? "coarse" : "fine"}`,
       `pen-only drawing ${penOnly ? "on" : "off"}${penOnlyChosen ? " (chosen)" : ""}`,
+      `page colours ${pageColors}`,
       `toolbar step ${toolbarStepShown()}`,
       navigator.language,
       window.pdfjsLib?.version && `pdf.js ${window.pdfjsLib.version}`,
@@ -1330,6 +1339,8 @@
     addSaveStatus(app);
     addAppMenuItems(app);
     // At the top, before Open… and New, below what the narrowest steps add.
+    // Prepended, after pen-only drawing's item.
+    pageColorItems = addPageColorItems(app);
     penOnlyItem = addPenOnlyItem(app);
     pageButtons.push(...addNarrowMenuItems(app));
     toolSettingsLoaded = followToolSettings(app);
@@ -4279,20 +4290,21 @@
 
   /**
    * Follows the tool settings main keeps for every tab, which it sends each
-   * tab after every change: the eraser's, the select tool's, pen-only
-   * drawing, and the favourites.
+   * tab after every change: the eraser's, the select tool's, the pages'
+   * colours, pen-only drawing, and the favourites.
    *
    * @param {any} app
    * @returns {Promise<void>} once main has first sent them
    */
   function followToolSettings(app) {
     /**
-     * @param {{ eraser: EraserSettings, select?: SelectSettings, penOnly: boolean,
+     * @param {{ eraser: EraserSettings, select?: SelectSettings, pageColors?: PageColors, penOnly: boolean,
      *   penOnlyChosen: boolean, favourites: Favourite[] }} settings
      */
     const show = (settings) => {
       showEraser(settings.eraser);
       showSelect(settings.select);
+      showPageColors(settings.pageColors);
       showPenOnly(settings);
       favourites = settings.favourites;
       showFavourites(app);
@@ -7572,6 +7584,72 @@
     });
     container.prepend(button, createElement("div", { className: "horizontalToolbarSeparator" }));
     return button;
+  }
+
+  /**
+   * Adds the pages' colours to the ⋮ menu, after pen-only drawing: Original
+   * Colours, Sepia and Dark, one of them on, as pdf.js shows its scroll
+   * modes. They change how every tab shows its pages, never the document.
+   *
+   * @param {any} app
+   * @returns {Partial<Record<PageColors, HTMLButtonElement>>}
+   */
+  function addPageColorItems(app) {
+    const container = document.getElementById("secondaryToolbarButtonContainer");
+    if (!container) return {};
+    /** @type {[PageColors, string][]} */
+    const choices = [
+      ["original", t("pageColorsOriginal")],
+      ["sepia", t("pageColorsSepia")],
+      ["dark", t("pageColorsDark")],
+    ];
+    /** @type {Partial<Record<PageColors, HTMLButtonElement>>} */
+    const items = {};
+    const group = createElement("div", { id: "pdflionPageColors", role: "group", ariaLabel: t("pageColors") });
+    for (const [colors, label] of choices) {
+      const id = `pdflionSecondaryPageColors${colors[0].toUpperCase()}${colors.slice(1)}`;
+      const button = makeButton(id, "toolbarButton labeled pdflionPageColorsItem", label);
+      button.setAttribute("role", "menuitemradio");
+      button.addEventListener("click", () => {
+        storePageColors(colors);
+        app.secondaryToolbar?.close();
+      });
+      group.append(button);
+      items[colors] = button;
+    }
+    container.prepend(group, createElement("div", { className: "horizontalToolbarSeparator" }));
+    showPageColors(pageColors, items);
+    return items;
+  }
+
+  /**
+   * Shows the pages in their colours, as main sends them: overrides.css tints
+   * or darkens the pages, with their drawings, annotations and images, by
+   * the class of #outerContainer.
+   *
+   * @param {PageColors | undefined} colors
+   * @param {Partial<Record<PageColors, HTMLButtonElement>>} [items]
+   */
+  function showPageColors(colors, items = pageColorItems) {
+    pageColors = colors === "sepia" || colors === "dark" ? colors : "original";
+    const outerContainer = document.getElementById("outerContainer");
+    outerContainer?.classList.toggle("pdflionSepia", pageColors === "sepia");
+    outerContainer?.classList.toggle("pdflionDark", pageColors === "dark");
+    for (const [name, item] of Object.entries(items)) {
+      item?.setAttribute("aria-checked", String(name === pageColors));
+      item?.classList.toggle("toggled", name === pageColors);
+    }
+  }
+
+  /**
+   * Has main keep the pages' colours, which it sends every tab.
+   *
+   * @param {PageColors} colors
+   */
+  function storePageColors(colors) {
+    showPageColors(colors);
+    logAction("Page colours", colors);
+    window.pdflion.setToolSettings({ pageColors: colors });
   }
 
   /**

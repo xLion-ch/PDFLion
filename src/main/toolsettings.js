@@ -1,6 +1,6 @@
 /**
  * The tool settings every tab shares, kept in state.json: the eraser's mode
- * and size, the select tool's mode, whether only a pen draws and whether that was ever chosen, under
+ * and size, the select tool's mode, the pages' colours, whether only a pen draws and whether that was ever chosen, under
  * `toolSettings`, and the favourites, under `favourites`.
  * tools.js checks them. A change from one tab reaches every tab, so that all
  * windows show the same favourites. A favourite's context menu is native.
@@ -73,12 +73,13 @@ export function currentToolSettings() {
  *   with tools.js
  */
 export function updateToolSettings(changes) {
-  const { eraser, select, penOnly, favourites } = changes;
+  const { eraser, select, pageColors, penOnly, favourites } = changes;
   const changed = changeToolSettings(currentToolSettings(), changes);
-  if (eraser || select || penOnly !== undefined) {
+  if (eraser || select || pageColors || penOnly !== undefined) {
     setState("toolSettings", {
       eraser: changed.eraser,
       select: changed.select,
+      pageColors: changed.pageColors,
       penOnly: changed.penOnly,
       penOnlyChosen: changed.penOnlyChosen,
     });

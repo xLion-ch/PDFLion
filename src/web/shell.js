@@ -1260,15 +1260,16 @@ function showAbout() {
  * @param {Partial<ToolSettings>} changes checked with tools.js
  */
 async function updateToolSettings(changes) {
-  const { eraser, select, penOnly, favourites } = changes;
+  const { eraser, select, pageColors, penOnly, favourites } = changes;
   toolSettings = changeToolSettings(toolSettings, changes);
   for (const tab of tabs.values()) {
     if (tab.kind === "document") tab.port?.postMessage({ type: "toolSettings", settings: toolSettings });
   }
-  if (eraser || select || penOnly !== undefined) {
+  if (eraser || select || pageColors || penOnly !== undefined) {
     await library.setSetting("toolSettings", {
       eraser: toolSettings.eraser,
       select: toolSettings.select,
+      pageColors: toolSettings.pageColors,
       penOnly: toolSettings.penOnly,
       penOnlyChosen: toolSettings.penOnlyChosen,
     });

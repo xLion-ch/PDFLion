@@ -1,6 +1,6 @@
 /**
  * The tool settings PDFLion remembers, which every tab shares: the eraser's
- * mode and size, how the select tool selects, whether only a pen draws, and whether that was ever chosen,
+ * mode and size, how the select tool selects, the pages' colours, whether only a pen draws, and whether that was ever chosen,
  * and the favourites, each a drawing tool with its settings.
  * They come from the viewer, whose messages main checks, and from
  * state.json, which an earlier version or a hand edit may have left, so this
@@ -36,6 +36,12 @@ const SELECT_MODES = ["rectangle", "freeform"];
 export const DEFAULT_SELECT = Object.freeze({ mode: "rectangle" });
 
 /**
+ * How the pages show: as the document has them, on sepia paper, or dark,
+ * with their annotations. Only the view changes, never the document.
+ */
+export const PAGE_COLORS = ["original", "sepia", "dark"];
+
+/**
  * The settings a favourite has besides its colour, for each drawing tool,
  * with the ranges of pdf.js's inputs for them in web/viewer.html:
  * #editorInkThickness and #editorInkOpacity for Pencil, #editorFreeTextFontSize
@@ -49,7 +55,7 @@ const TOOLS = {
 };
 
 /** What the viewer may change, any of them at once. */
-const SETTINGS = ["eraser", "select", "penOnly", "favourites"];
+const SETTINGS = ["eraser", "select", "pageColors", "penOnly", "favourites"];
 
 /**
  * Far more than anyone saves. It only keeps the messages and state.json
@@ -72,6 +78,7 @@ export const MAX_FAVOURITES = 500;
  * @typedef {object} ToolSettings
  * @property {EraserSettings} eraser
  * @property {SelectSettings} select
+ * @property {"original" | "sepia" | "dark"} pageColors
  * @property {boolean} penOnly whether only a pen draws in the drawing tools,
  *   while fingers scroll and zoom, as iPadOS's "Only Draw with Apple Pencil"
  * @property {boolean} penOnlyChosen whether pen-only drawing was ever turned
@@ -141,7 +148,7 @@ export function parseFavourites(value) {
 
 /**
  * Checks what the viewer sends to change: the eraser's settings, the select
- * tool's, whether
+ * tool's, the pages' colours, whether
  * only a pen draws, the favourites, or several of them.
  *
  * @param {unknown} value
@@ -164,6 +171,11 @@ export function parseToolSettings(value) {
     if (!select) return null;
     settings.select = select;
   }
+  if (Object.hasOwn(value, "pageColors")) {
+    const { pageColors } = value;
+    if (typeof pageColors !== "string" || !PAGE_COLORS.includes(pageColors)) return null;
+    settings.pageColors = /** @type {ToolSettings["pageColors"]} */ (pageColors);
+  }
   if (Object.hasOwn(value, "penOnly")) {
     if (typeof value.penOnly !== "boolean") return null;
     settings.penOnly = value.penOnly;
@@ -178,12 +190,13 @@ export function parseToolSettings(value) {
 
 /**
  * Reads the tool settings as state.json stores them. Whatever's wrong is
- * left out: the eraser's and the select tool's settings fall back to the defaults, pen-only drawing
+ * left out: the eraser's and the select tool's settings fall back to the
+ * defaults, the pages show their original colours, pen-only drawing
  * is off and unchosen unless it's on or chosen, and favourites that aren't
  * are dropped.
  *
  * @param {unknown} toolSettings the `toolSettings` key: `{ eraser, select,
- *   penOnly, penOnlyChosen }`
+ *   pageColors, penOnly, penOnlyChosen }`
  * @param {unknown} favourites the `favourites` key
  * @returns {ToolSettings}
  */
@@ -195,6 +208,10 @@ export function readToolSettings(toolSettings, favourites) {
   return {
     eraser: eraser ?? { ...DEFAULT_ERASER },
     select: select ?? { ...DEFAULT_SELECT },
+    pageColors:
+      typeof settings.pageColors === "string" && PAGE_COLORS.includes(settings.pageColors)
+        ? /** @type {ToolSettings["pageColors"]} */ (settings.pageColors)
+        : "original",
     penOnly: settings.penOnly === true,
     penOnlyChosen: settings.penOnlyChosen === true,
     favourites: withoutRepeats(list.filter((favourite) => favourite !== null)).slice(
@@ -211,10 +228,11 @@ export function readToolSettings(toolSettings, favourites) {
  * @returns {ToolSettings} the settings with the changes, with pen-only
  *   drawing chosen once a change sets it
  */
-export function changeToolSettings(current, { eraser, select, penOnly, favourites }) {
+export function changeToolSettings(current, { eraser, select, pageColors, penOnly, favourites }) {
   return {
     eraser: eraser ?? current.eraser,
     select: select ?? current.select,
+    pageColors: pageColors ?? current.pageColors,
     penOnly: penOnly ?? current.penOnly,
     penOnlyChosen: current.penOnlyChosen || penOnly !== undefined,
     favourites: favourites ?? current.favourites,

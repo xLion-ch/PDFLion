@@ -687,6 +687,19 @@
   mask-image: url(/pdflion/icons/stylus.svg);
 }
 
+/* The pages' colours, in the ⋮ menu. */
+#pdflionSecondaryPageColorsOriginal::before {
+  mask-image: url(/pdflion/icons/light_mode.svg);
+}
+
+#pdflionSecondaryPageColorsSepia::before {
+  mask-image: url(/pdflion/icons/menu_book.svg);
+}
+
+#pdflionSecondaryPageColorsDark::before {
+  mask-image: url(/pdflion/icons/dark_mode.svg);
+}
+
 /* The eraser's circle, centred on the pointer. bridge.js sizes and places it. */
 #pdflionEraserCursor {
   position: fixed;
@@ -924,6 +937,51 @@
 #viewerContainer .canvasWrapper svg:is(.draw, .highlight) {
   z-index: 1;
   pointer-events: none;
+}
+
+/*
+ * The pages' colours (bridge.js's showPageColors()): sepia paper or dark
+ * pages, with what's drawn on them, as the view shows them only. Sepia maps
+ * white to the paper and black to a dark brown, and keeps colours; Dark
+ * inverts the pages and turns the hues back. Each layer is filtered on its
+ * own, since a filter on .canvasWrapper would make it a stacking context,
+ * which the drawings must stack out of (above). The thumbnails follow.
+ * Images, form fields and text boxes too, but not the editing handles,
+ * bars and outlines. High contrast keeps pdf.js's own page colours.
+ */
+@media not (forced-colors: active) {
+  #outerContainer.pdflionSepia {
+    --pdflion-page-filter: contrast(0.82) sepia(0.4) saturate(1.2) brightness(0.98);
+    --pdflion-page-color: rgb(250 246 217);
+  }
+
+  #outerContainer.pdflionDark {
+    --pdflion-page-filter: invert(0.9) hue-rotate(180deg);
+    --pdflion-page-color: rgb(26 26 26);
+
+    /* Multiplying, inverted, is screening. */
+    #viewerContainer .canvasWrapper svg.highlight {
+      --blend-mode: screen;
+    }
+  }
+
+  #outerContainer:is(.pdflionSepia, .pdflionDark) {
+    #viewerContainer .page {
+      background-color: var(--pdflion-page-color);
+    }
+
+    #viewerContainer .page :is(
+        .canvasWrapper > :is(canvas, svg:not(.highlightOutline)),
+        .annotationLayer,
+        .stampEditor canvas,
+        .freeTextEditor .internal,
+        .pdflionTextContent,
+        .pdflionTextCover
+      ),
+    #thumbnailsView .thumbnailImage {
+      filter: var(--pdflion-page-filter);
+    }
+  }
 }
 
 /* A highlight's outlines, which pdf.js draws on the page rather than in its editor. */

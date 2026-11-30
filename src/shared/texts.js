@@ -284,6 +284,10 @@
     exportItem: "Export…",
     importItem: "Import…",
     drawOnlyWithPen: "Draw Only with a Pen",
+    pageColors: "Page Colours",
+    pageColorsOriginal: "Original Colours",
+    pageColorsSepia: "Sepia",
+    pageColorsDark: "Dark",
     storageUsed: "{size} of storage used",
 
     // The tab strip
@@ -640,6 +644,10 @@
     exportItem: "Exportieren …",
     importItem: "Importieren …",
     drawOnlyWithPen: "Nur mit Stift zeichnen",
+    pageColors: "Seitenfarben",
+    pageColorsOriginal: "Originalfarben",
+    pageColorsSepia: "Sepia",
+    pageColorsDark: "Dunkel",
     storageUsed: "{size} Speicher belegt",
 
     documents: "Dokumente",
@@ -988,6 +996,10 @@
     exportItem: "Exporter…",
     importItem: "Importer…",
     drawOnlyWithPen: "Dessiner seulement au stylet",
+    pageColors: "Couleurs des pages",
+    pageColorsOriginal: "Couleurs d’origine",
+    pageColorsSepia: "Sépia",
+    pageColorsDark: "Sombre",
     storageUsed: "{size} de stockage utilisés",
 
     documents: "Documents",
@@ -1338,6 +1350,10 @@
     exportItem: "Esporta…",
     importItem: "Importa…",
     drawOnlyWithPen: "Disegna solo con la penna",
+    pageColors: "Colori delle pagine",
+    pageColorsOriginal: "Colori originali",
+    pageColorsSepia: "Seppia",
+    pageColorsDark: "Scuro",
     storageUsed: "{size} di spazio usato",
 
     documents: "Documenti",
