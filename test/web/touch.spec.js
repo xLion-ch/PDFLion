@@ -240,6 +240,97 @@ test("a pinch on a trackpad zooms the document, and a pinch with fingers is pdf.
   await dispatch(frame, firstPage, [{ type: "touchend", at: [0.5, 0.2], identifier: 51 }]);
 });
 
+test("a pinch keeps the paper under the fingers, also where the pages can't scroll", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  /**
+   * @param {number} at a share of the view's width
+   * @returns {Promise<{ scale: number, share: number, shifted: boolean, settling: number }>}
+   *   the zoom, the share of the first page's width there, whether the
+   *   pages are moved past where they scroll, and whether they're settling
+   *   back
+   */
+  const state = (at) =>
+    frame.evaluate((at) => {
+      const { pdfViewer } = PDFViewerApplication;
+      const { container } = pdfViewer;
+      // Where the container is unmoved: a pinch may move it.
+      const parent = /** @type {Element} */ (container.offsetParent).getBoundingClientRect();
+      const x = parent.left + container.offsetLeft + container.offsetWidth * at;
+      const page = pdfViewer.getPageView(0).div;
+      const box = page.getBoundingClientRect();
+      return {
+        scale: pdfViewer.currentScale,
+        share: (x - box.left - page.clientLeft) / page.clientWidth,
+        shifted: !!container.style.translate,
+        settling: container.getAnimations().length,
+      };
+    }, at);
+  /**
+   * Two fingers about a point, from one distance apart to another, in
+   * shares of the view's width.
+   *
+   * @param {number} at
+   * @param {number} from
+   * @param {number} to
+   * @returns {import("./input.js").Step[]}
+   */
+  const pinch = (at, from, to) => {
+    /** @type {import("./input.js").Step[]} */
+    const steps = [];
+    for (let i = 0; i <= 12; i++) {
+      const apart = (from + ((to - from) * i) / 12) / 2;
+      const type = i === 0 ? "touchstart" : "touchmove";
+      steps.push(
+        {
+          type,
+          at: [at - apart, 0.3],
+          identifier: 1,
+          pointerType: "touch",
+          pointerId: 1,
+        },
+        {
+          type,
+          at: [at + apart, 0.3],
+          identifier: 2,
+          pointerType: "touch",
+          pointerId: 2,
+        },
+      );
+    }
+    return steps;
+  };
+  const before = await state(0.7);
+
+  // Smaller than the view, where pdf.js keeps the page centred.
+  await dispatch(frame, "#viewerContainer", pinch(0.7, 0.22, 0.1));
+  const held = await state(0.7);
+  expect(held.scale).toBeLessThan(before.scale * 0.7);
+  expect(held.share).toBeCloseTo(before.share, 2);
+  expect(held.shifted).toBe(true);
+  // The pages settle back, centred, once the fingers lift.
+  const lift = {
+    type: "touchend",
+    at: /** @type {[number, number]} */ ([0.5, 0.3]),
+    identifier: 1,
+  };
+  await dispatch(frame, "#viewerContainer", [lift]);
+  expect(await state(0.7)).toMatchObject({ shifted: false, settling: 1 });
+  await expect.poll(async () => (await state(0.7)).settling).toBe(0);
+  expect((await state(0.7)).share).not.toBeCloseTo(before.share, 1);
+
+  // Larger than the view, where the pages scroll: about the middle of the
+  // page, which is centred.
+  const settled = await state(0.5);
+  await dispatch(frame, "#viewerContainer", pinch(0.5, 0.1, 0.3));
+  const zoomed = await state(0.5);
+  expect(zoomed.scale).toBeGreaterThan(before.scale);
+  expect(zoomed.share).toBeCloseTo(settled.share, 2);
+  expect(zoomed.shifted).toBe(false);
+  await dispatch(frame, "#viewerContainer", [lift]);
+});
+
 test("a long press on a Home card or a tab opens its menu", async ({ page }) => {
   await openPaper(page);
   const frame = await documentFrame(page, NAME);
