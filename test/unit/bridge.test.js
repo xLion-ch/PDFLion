@@ -4443,8 +4443,10 @@ describe("bridge.js without a native menu", () => {
     assert.deepEqual(ids, [
       // What the toolbar's narrowest steps move there.
       "pdflionVisibleTiny",
-      // Pen-only drawing, a setting for every tool.
+      // Pen-only drawing, a setting for every tool, and the pages' colours.
       "pdflionSecondaryPenOnly",
+      "horizontalToolbarSeparator",
+      "pdflionPageColors",
       "horizontalToolbarSeparator",
       "pdflionSecondaryOpen",
       "pdflionSecondaryNew",

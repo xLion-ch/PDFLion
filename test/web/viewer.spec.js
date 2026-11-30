@@ -313,3 +313,43 @@ test("Action Log… in the ⋮ menu shows the document's last actions, and copie
   expect(copied[0]).toContain("Last ");
   expect(copied[0]).not.toContain(PAPER);
 });
+
+test("the ⋮ menu's page colours show the pages sepia or dark, and stay after a relaunch", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, "compressed.tracemonkey-pldi-09.pdf");
+  await frame.locator("#secondaryToolbarToggleButton").click();
+  await frame.locator("#pdflionSecondaryPageColorsSepia").click();
+  await expect(frame.locator("#outerContainer")).toHaveClass(/\bpdflionSepia\b/);
+  await expect
+    .poll(() =>
+      frame.evaluate(() => {
+        const canvas = document.querySelector('.page[data-page-number="1"] .canvasWrapper > canvas');
+        return canvas ? getComputedStyle(canvas).filter : null;
+      }),
+    )
+    .toContain("sepia");
+
+  // Once the shell has stored it.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            const opening = indexedDB.open("pdflion");
+            opening.onsuccess = () => {
+              const reading = opening.result.transaction("settings").objectStore("settings").get("toolSettings");
+              reading.onsuccess = () => {
+                resolve(reading.result?.pageColors ?? null);
+                opening.result.close();
+              };
+            };
+          }),
+      ),
+    )
+    .toBe("sepia");
+  await page.reload();
+  const restored = await documentFrame(page, "compressed.tracemonkey-pldi-09.pdf");
+  await expect(restored.locator("#outerContainer")).toHaveClass(/\bpdflionSepia\b/);
+  await expect(restored.locator("#pdflionSecondaryPageColorsSepia")).toHaveAttribute("aria-checked", "true");
+});

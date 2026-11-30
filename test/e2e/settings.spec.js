@@ -163,6 +163,8 @@ test("Import Settings gives every tab of every window the settings, and the new 
 
   const imported = {
     eraser: { mode: "line", size: 30 },
+    select: { mode: "rectangle" },
+    pageColors: "original",
     penOnly: true,
     penOnlyChosen: true,
     favourites: [pencil, text, highlight],

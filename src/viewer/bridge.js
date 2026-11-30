@@ -206,6 +206,9 @@
    */
   const CLICK_SLOP = 4;
 
+  /** The namespace of the SVG elements the bridge makes. */
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
   /** How near a press must come to a drawing's ink to take it, in CSS pixels. */
   const PICK_RADIUS = 6;
 
@@ -389,6 +392,9 @@
    * annotations as they are.
    */
   const ANNOTATIONS_AS_THEY_ARE = 3;
+
+  /** `AnnotationMode.DISABLE` in src/shared/util.js: the page without annotations. */
+  const ANNOTATIONS_DISABLED = 0;
 
   /** The step of pdf.js's medium view, from which all favourites are in the ★ menu. */
   const MEDIUM_STEP = 2;
@@ -623,6 +629,24 @@
   /** @type {HTMLElement | null} the rectangle a drag of them shows */
   let marquee = null;
 
+  /** @type {SVGSVGElement | null} the shape a freeform selection draws */
+  let lasso = null;
+
+  /**
+   * @typedef {object} SelectSettings as main keeps them for every tab
+   * @property {"rectangle" | "freeform"} mode what the select tool's drag
+   *   selects by: a rectangle, or a shape drawn by hand
+   */
+
+  /** @type {SelectSettings} */
+  let selectSettings = { mode: "rectangle" };
+
+  /**
+   * @type {{ box: HTMLElement, modes: Record<SelectSettings["mode"], HTMLInputElement> } | null}
+   *   the select tool's option box, and its modes
+   */
+  let selectOptions = null;
+
   /**
    * @typedef {object} AreaDrag a drag of the select or screenshot tool
    * @property {AbortController} listening for its pointer events
@@ -811,6 +835,14 @@
 
   /** @type {HTMLButtonElement | null} pen-only drawing's item in the ⋮ menu */
   let penOnlyItem = null;
+
+  /** @typedef {"original" | "sepia" | "dark"} PageColors how the pages show */
+
+  /** @type {PageColors} as main keeps it for every tab: see showPageColors() */
+  let pageColors = "original";
+
+  /** @type {Partial<Record<PageColors, HTMLButtonElement>>} the page colours' items in the ⋮ menu */
+  let pageColorItems = {};
 
   /**
    * The pointer of the pen that's down on a page with one of PEN_TOOLS on,
@@ -1102,6 +1134,7 @@
       `${window.innerWidth} × ${window.innerHeight} px at ${window.devicePixelRatio}×`,
       `pointer ${coarse ? "coarse" : "fine"}`,
       `pen-only drawing ${penOnly ? "on" : "off"}${penOnlyChosen ? " (chosen)" : ""}`,
+      `page colours ${pageColors}`,
       `toolbar step ${toolbarStepShown()}`,
       navigator.language,
       window.pdfjsLib?.version && `pdf.js ${window.pdfjsLib.version}`,
@@ -1306,6 +1339,8 @@
     addSaveStatus(app);
     addAppMenuItems(app);
     // At the top, before Open… and New, below what the narrowest steps add.
+    // Prepended, after pen-only drawing's item.
+    pageColorItems = addPageColorItems(app);
     penOnlyItem = addPenOnlyItem(app);
     pageButtons.push(...addNarrowMenuItems(app));
     toolSettingsLoaded = followToolSettings(app);
@@ -4255,19 +4290,21 @@
 
   /**
    * Follows the tool settings main keeps for every tab, which it sends each
-   * tab after every change: the eraser's, pen-only drawing, and the
-   * favourites.
+   * tab after every change: the eraser's, the select tool's, the pages'
+   * colours, pen-only drawing, and the favourites.
    *
    * @param {any} app
    * @returns {Promise<void>} once main has first sent them
    */
   function followToolSettings(app) {
     /**
-     * @param {{ eraser: EraserSettings, penOnly: boolean, penOnlyChosen: boolean,
-     *   favourites: Favourite[] }} settings
+     * @param {{ eraser: EraserSettings, select?: SelectSettings, pageColors?: PageColors, penOnly: boolean,
+     *   penOnlyChosen: boolean, favourites: Favourite[] }} settings
      */
     const show = (settings) => {
       showEraser(settings.eraser);
+      showSelect(settings.select);
+      showPageColors(settings.pageColors);
       showPenOnly(settings);
       favourites = settings.favourites;
       showFavourites(app);
@@ -4785,10 +4822,78 @@
     };
     const select = tool("select", "pdflionEditorSelect", t("selectTool"));
     const screenshot = tool("screenshot", "pdflionEditorScreenshot", t("screenshotTool"));
+    selectOptions = addSelectOptions(select.button, select.container);
     after.after(select.container, screenshot.container);
     marquee = createElement("div", { id: "pdflionMarquee", hidden: true });
     outerContainer.append(marquee);
     return { select: select.button, screenshot: screenshot.button };
+  }
+
+  /**
+   * Adds the select tool's option box, which shows while it's on, as the
+   * eraser's does: whether a drag selects what a rectangle reaches, or what
+   * a shape drawn by hand around it does, as main keeps it for every tab.
+   *
+   * @param {HTMLButtonElement} button the tool's
+   * @param {HTMLElement} container the button's
+   * @returns {{ box: HTMLElement, modes: Record<SelectSettings["mode"], HTMLInputElement> }}
+   */
+  function addSelectOptions(button, container) {
+    button.setAttribute("aria-haspopup", "true");
+    button.setAttribute("aria-controls", "pdflionEditorSelectParamsToolbar");
+    /**
+     * @param {SelectSettings["mode"]} mode
+     * @param {string} text
+     * @param {string} title
+     */
+    const modeChoice = (mode, text, title) => {
+      const input = createElement("input", { type: "radio", name: "pdflionSelectMode", value: mode });
+      input.addEventListener("change", () => storeSelect({ mode }));
+      return { input, label: createElement("label", { className: "pdflionEraserMode", title }, input, text) };
+    };
+    const rectangle = modeChoice("rectangle", t("selectRectangle"), t("selectRectangleTitle"));
+    const freeform = modeChoice("freeform", t("selectFreeform"), t("selectFreeformTitle"));
+    rectangle.input.checked = true;
+    const box = createElement(
+      "div",
+      {
+        id: "pdflionEditorSelectParamsToolbar",
+        className: "editorParamsToolbar hidden doorHangerRight",
+      },
+      createElement(
+        "div",
+        { className: "editorParamsToolbarContainer" },
+        createElement(
+          "div",
+          { className: "editorParamsSetter", role: "radiogroup", ariaLabel: t("selectBy") },
+          rectangle.label,
+          freeform.label,
+        ),
+      ),
+    );
+    container.append(box);
+    return { box, modes: { rectangle: rectangle.input, freeform: freeform.input } };
+  }
+
+  /**
+   * Shows the select tool's settings, as main sends them.
+   *
+   * @param {SelectSettings | undefined} settings
+   */
+  function showSelect(settings) {
+    selectSettings = settings?.mode === "freeform" ? { mode: "freeform" } : { mode: "rectangle" };
+    if (selectOptions) selectOptions.modes[selectSettings.mode].checked = true;
+  }
+
+  /**
+   * Has main keep the select tool's settings, which it sends every tab.
+   *
+   * @param {SelectSettings} settings
+   */
+  function storeSelect(settings) {
+    selectSettings = settings;
+    logAction("Select by", settings.mode);
+    window.pdflion.setToolSettings({ select: settings });
   }
 
   /**
@@ -4814,6 +4919,11 @@
    * @property {number} minHeight in points: it's at least as high as its text
    * @property {string} name the annotation's NM, which it keeps
    * @property {string | null} replacing the NM of the annotation it edits
+   * @property {number[] | null} savedRect that annotation's Rect, which the
+   *   page still draws, and `cover` hides
+   * @property {HTMLCanvasElement | null} cover the page without annotations
+   *   over savedRect, while the box is open (coverSavedBox())
+   * @property {string | null} background #rrggbb, or null for none
    * @property {string | null} original the box as it was opened, as saved
    * @property {HTMLElement} root
    * @property {HTMLElement} content the contenteditable
@@ -4847,6 +4957,7 @@
    * @property {any} model
    * @property {number} width
    * @property {number} minHeight
+   * @property {string | null} background #rrggbb, or null for none
    */
 
   /**
@@ -4933,7 +5044,29 @@
     for (const name of ["scalechanging", "rotationchanging", "pagerendered"]) {
       app.eventBus.on(name, () => requestAnimationFrame(() => placeTextBox(app)));
     }
+    app.eventBus.on("pagerendered", () => requestAnimationFrame(() => keepSavedBoxCovered(app)));
+    app.eventBus.on("annotationlayerrendered", (/** @type {any} */ event) => hideTextPopups(event.source?.div));
     document.addEventListener("selectionchange", () => showTextState());
+  }
+
+  /**
+   * Keeps pdf.js from showing a text box's text again in a comment popup, as
+   * it does for a FreeText annotation with Contents or RC, which PDFLion's
+   * boxes have for other apps: a FreeText's text shows on the page already.
+   *
+   * @param {HTMLElement | undefined} page a page view's div
+   */
+  function hideTextPopups(page) {
+    const layer = page?.querySelector(".annotationLayer");
+    if (!layer) return;
+    for (const element of layer.querySelectorAll(".freeTextAnnotation[data-annotation-id]")) {
+      const id = element.getAttribute("data-annotation-id");
+      element.classList.remove("popupTriggerArea");
+      element.removeAttribute("aria-haspopup");
+      for (const popup of layer.querySelectorAll(".popupAnnotation")) {
+        if (popup.getAttribute("data-annotation-id") === `popup_${id}`) popup.classList.add("pdflionNoPopup");
+      }
+    }
   }
 
   /**
@@ -4955,6 +5088,8 @@
         model: saved.model,
         name: saved.name,
         replacing: saved.name,
+        savedRect: saved.rect,
+        background: saved.background,
       });
       return;
     }
@@ -4971,6 +5106,8 @@
       model: { blocks: [{ list: null, runs: [{ ...textStyle, text: "" }] }] },
       name: `pdflion-${crypto.randomUUID()}`,
       replacing: null,
+      savedRect: null,
+      background: null,
     });
   }
 
@@ -5005,11 +5142,14 @@
       minHeight: saved.minHeight,
       name: saved.name,
       replacing: saved.name,
-      original: JSON.stringify({ model: saved.model, x: x1, top: y2, width: saved.width, minHeight: saved.minHeight }),
+      savedRect: saved.rect,
+      background: saved.background,
+      original: originalOf(saved.model, x1, y2, saved.width, saved.minHeight, saved.background),
     });
-    box.root.classList.add("pdflionReplacing");
     showTextModel(box.content, saved.model);
+    showTextBackground(box);
     placeTextBox(app);
+    coverSavedBox(app, box);
     const range = document.createRange();
     range.selectNodeContents(box.content);
     range.collapse(false);
@@ -5110,6 +5250,7 @@
         model: window.PDFLionRichText.normalize(parsed.model),
         width: Number(parsed.width) > 0 ? Number(parsed.width) : Math.abs(x2 - x1),
         minHeight: Number(parsed.minHeight) >= 0 ? Number(parsed.minHeight) : 0,
+        background: window.PDFLionRichText.isColour(parsed.background) ? parsed.background.toLowerCase() : null,
       };
     } catch {
       return null;
@@ -5122,9 +5263,10 @@
    *
    * @param {any} app
    * @param {{ pageIndex: number, x: number, top: number, width: number, minHeight: number,
-   *   model: any, name: string, replacing: string | null }} options
+   *   model: any, name: string, replacing: string | null, savedRect: number[] | null,
+   *   background: string | null }} options
    */
-  function openTextBox(app, { pageIndex, x, top, width, minHeight, model, name, replacing }) {
+  function openTextBox(app, { pageIndex, x, top, width, minHeight, model, name, replacing, savedRect, background }) {
     const layer = uiManager(app)?.getLayer(pageIndex)?.div;
     if (!layer) return;
     const RichText = window.PDFLionRichText;
@@ -5146,7 +5288,7 @@
     const bar = addTextBar(app);
     const root = createElement(
       "div",
-      { className: `pdflionTextBox${replacing ? " pdflionReplacing" : ""}` },
+      { className: "pdflionTextBox" },
       content,
       ...handles,
       bar,
@@ -5160,14 +5302,19 @@
       minHeight,
       name,
       replacing,
-      original: replacing ? JSON.stringify({ model: normal, x, top, width, minHeight }) : null,
+      savedRect,
+      cover: null,
+      background,
+      original: replacing ? originalOf(normal, x, top, width, minHeight, background) : null,
       root,
       content,
       bar,
     };
     textBoxEdited = false;
     followTextBox(app, textBox, handles);
+    showTextBackground(textBox);
     placeTextBox(app);
+    coverSavedBox(app, textBox);
     content.focus({ preventScroll: true });
     const range = document.createRange();
     range.selectNodeContents(content);
@@ -5176,6 +5323,98 @@
     document.getSelection()?.addRange(range);
     showTextState();
     logAction("Text box", replacing ? "opened" : "new");
+  }
+
+  /**
+   * @param {any} model
+   * @param {number} x
+   * @param {number} top
+   * @param {number} width
+   * @param {number} minHeight
+   * @param {string | null} background
+   * @returns {string} a box as closeTextBox() compares it with how it was opened
+   */
+  function originalOf(model, x, top, width, minHeight, background) {
+    return JSON.stringify({ model, x, top, width, minHeight, background });
+  }
+
+  /**
+   * Hides the saved annotation an open box edits, which pdf.js draws in the
+   * page's canvas, as it can't make it an editor: a canvas over its Rect
+   * shows the page there rendered without annotations, below Pencil's
+   * drawings and the box. So the box can be moved off it, and have no
+   * background. Made again when the page is rendered anew, as at a zoom.
+   *
+   * @param {any} app
+   * @param {TextBox} box
+   */
+  async function coverSavedBox(app, box) {
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!box.savedRect || !view?.pdfPage || !view.div || textBox !== box) return;
+    const { viewport } = view;
+    const [x1, y1, x2, y2] = box.savedRect;
+    const [ax, ay] = viewport.convertToViewportPoint(x1, y1);
+    const [bx, by] = viewport.convertToViewportPoint(x2, y2);
+    // A pixel more each way, for the edges' antialiasing.
+    const x = Math.floor(Math.min(ax, bx)) - 1;
+    const y = Math.floor(Math.min(ay, by)) - 1;
+    const width = Math.ceil(Math.max(ax, bx)) + 1 - x;
+    const height = Math.ceil(Math.max(ay, by)) + 1 - y;
+    const ratio = window.devicePixelRatio || 1;
+    const canvas = createElement("canvas", { className: "pdflionTextCover", ariaHidden: "true" });
+    canvas.width = Math.max(1, Math.round(width * ratio));
+    canvas.height = Math.max(1, Math.round(height * ratio));
+    const key = `${viewport.scale}/${viewport.rotation}`;
+    canvas.dataset.key = key;
+    try {
+      await view.pdfPage.render({
+        canvasContext: canvas.getContext("2d"),
+        viewport: view.pdfPage.getViewport({
+          scale: viewport.scale * ratio,
+          rotation: viewport.rotation,
+          offsetX: -x * ratio,
+          offsetY: -y * ratio,
+        }),
+        annotationMode: ANNOTATIONS_DISABLED,
+        background: "white",
+      }).promise;
+    } catch (error) {
+      console.warn("Couldn't hide the saved text box:", error);
+      return;
+    }
+    // The box may have closed, or the page been zoomed, meanwhile.
+    if (textBox !== box || view.viewport.scale !== viewport.scale || view.viewport.rotation !== viewport.rotation) {
+      return;
+    }
+    setStyles(canvas, {
+      left: `${(100 * x) / viewport.width}%`,
+      top: `${(100 * y) / viewport.height}%`,
+      width: `${(100 * width) / viewport.width}%`,
+      height: `${(100 * height) / viewport.height}%`,
+    });
+    box.cover?.remove();
+    box.cover = canvas;
+    // Above the page's canvas, and below the drawings and the editing layer,
+    // which stack at 1 and 0 after it (overrides.css).
+    const wrapper = view.div.querySelector(".canvasWrapper");
+    if (wrapper) wrapper.after(canvas);
+    else view.div.prepend(canvas);
+  }
+
+  /**
+   * Covers the open box's saved annotation again if pdf.js rendered its page
+   * anew, at another zoom or turn, or after it dropped the cover.
+   *
+   * @param {any} app
+   */
+  function keepSavedBoxCovered(app) {
+    const box = textBox;
+    if (!box?.savedRect) return;
+    const view = app.pdfViewer.getPageView(box.pageIndex);
+    if (!view?.div) return;
+    const key = `${view.viewport.scale}/${view.viewport.rotation}`;
+    if (box.cover?.dataset.key === key && view.div.contains(box.cover)) return;
+    coverSavedBox(app, box);
   }
 
   /**
@@ -5311,6 +5550,7 @@
       width: `${box.width}px`,
       minHeight: `${box.minHeight}px`,
       transform: `scale(${scale})`,
+      backgroundColor: box.background ?? "transparent",
     });
     setStyles(root, {
       left: `${(100 * (box.x - left)) / width}%`,
@@ -5349,18 +5589,19 @@
     closeTextMenus();
     const RichText = window.PDFLionRichText;
     const model = RichText.withoutCarets(readTextModel(box.content));
-    const { x, top, width } = box;
+    const { x, top, width, background } = box;
     const minHeight = Math.min(box.minHeight, Math.max(box.content.offsetHeight, 0));
     box.root.remove();
     textBoxEdited = false;
-    const json = JSON.stringify({ model, x, top, width, minHeight: box.minHeight });
+    const json = originalOf(model, x, top, width, box.minHeight, background);
     const empty = RichText.isEmpty(model);
     if (json === box.original || (empty && !box.replacing)) {
+      box.cover?.remove();
       updateEdited(app);
       logAction("Text box", "closed, unchanged");
       return textSaved;
     }
-    const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight) };
+    const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight), background };
     textSaved = textSaved.then(async () => {
       while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
       const changed = await runPageChange(app, () =>
@@ -5375,6 +5616,9 @@
         ),
       );
       logAction("Text box", changed ? (empty ? "removed" : "saved") : "not saved");
+      // Kept till now, so that the saved box doesn't show where it was
+      // while the document changes.
+      box.cover?.remove();
       updateEdited(app);
     });
     return textSaved;
@@ -5393,7 +5637,7 @@
    * @param {number} pageIndex
    * @param {TextBox} box
    * @param {any} model null to remove the box
-   * @param {{ x: number, top: number, width: number, minHeight: number }} geometry
+   * @param {{ x: number, top: number, width: number, minHeight: number, background: string | null }} geometry
    */
   async function writeTextBox(document, lib, pageIndex, box, model, geometry) {
     const RichText = window.PDFLionRichText;
@@ -5433,12 +5677,16 @@
       names[font] = `PLF${i}`;
       resources[`PLF${i}`] = fonts[font].ref;
     });
-    const operators = RichText.contentStream(
+    const drawn = RichText.contentStream(
       laid,
       height,
       (/** @type {string} */ value, /** @type {string} */ font) => fonts[font].encodeText(value).toString(),
       names,
     );
+    const { background } = geometry;
+    const operators = background
+      ? `${RichText.backgroundStream(background, geometry.width, height)}\n${drawn}`
+      : drawn;
     const appearance = context.flateStream(operators, {
       Type: "XObject",
       Subtype: "Form",
@@ -5460,6 +5708,8 @@
         [...RichText.richTextXhtml(shown)].map((c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join(""),
       ),
       Border: [0, 0, 0],
+      // A FreeText's background, for apps that draw it anew.
+      ...(background ? { C: RichText.rgb(background) } : {}),
       AP: { N: context.register(appearance) },
       [TEXT_KEY]: lib.PDFHexString.fromText(JSON.stringify({ version: 1, model: shown, ...geometry })),
     });
@@ -5774,6 +6024,17 @@
       }),
     );
     colour.setAttribute("aria-haspopup", "true");
+    const background = button("background", t("textBackground"), () =>
+      toggleTextMenu(background, [NO_BACKGROUND, ...RichText.BACKGROUNDS], (value) => {
+        if (!textBox) return;
+        textBox.background = value === NO_BACKGROUND ? null : value;
+        showTextBackground(textBox);
+        textBoxEdited = true;
+        updateEdited(app);
+        placeTextBox(app);
+      }),
+    );
+    background.setAttribute("aria-haspopup", "true");
     const size = button("size", t("textSize"), () =>
       toggleTextMenu(size, RichText.SIZES.map(String), (value) => {
         textStyle.size = Number(value);
@@ -5796,6 +6057,7 @@
       command("italic", t("textItalic")),
       command("underline", t("textUnderline")),
       colour,
+      background,
       size,
       command("bulleted", t("textBulleted")),
       command("numbered", t("textNumbered")),
@@ -5810,25 +6072,33 @@
     return bar;
   }
 
-  /** @type {HTMLElement | null} the colour or size menu the bar has open */
+  /** @type {HTMLElement | null} the colour, background or size menu the bar has open */
   let textMenu = null;
+
+  /** The background menu's first item, for none. */
+  const NO_BACKGROUND = "none";
 
   /**
    * Opens a menu of colours or sizes below a button of the bar, or closes it.
    *
    * @param {HTMLElement} anchor
-   * @param {string[]} values #rrggbb or sizes
+   * @param {string[]} values #rrggbb, with NO_BACKGROUND among them for
+   *   backgrounds, or sizes
    * @param {(value: string) => void} choose
    */
   function toggleTextMenu(anchor, values, choose) {
     const open = textMenu?.dataset.for === anchor.id;
     closeTextMenus();
     if (open || !textBox) return;
-    const colours = values[0]?.startsWith("#");
+    const colours = values.some((value) => value.startsWith("#"));
     const items = values.map((value) => {
       const item = createElement("button", { type: "button", className: "pdflionTextMenuItem", tabIndex: -1 });
       item.setAttribute("role", "menuitem");
-      if (colours) {
+      if (value === NO_BACKGROUND) {
+        item.classList.add("pdflionNone");
+        item.setAttribute("aria-label", t("textNoBackground"));
+        item.title = t("textNoBackground");
+      } else if (colours) {
         item.style.setProperty("--swatch", value);
         item.setAttribute("aria-label", value);
         item.title = value;
@@ -5898,6 +6168,14 @@
     if (size) size.textContent = String(style.size);
     const colour = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-colour"));
     colour?.style.setProperty("--swatch", style.color);
+    showTextBackground(box);
+  }
+
+  /** @param {TextBox} box shows its background on its bar's button */
+  function showTextBackground(box) {
+    const button = /** @type {HTMLElement | null} */ (box.bar.querySelector(".pdflionText-background"));
+    button?.style.setProperty("--swatch", box.background ?? "transparent");
+    button?.classList.toggle("pdflionNone", !box.background);
   }
 
   /**
@@ -6034,6 +6312,8 @@
       button.classList.toggle("toggled", areaTool === name);
       button.setAttribute("aria-pressed", String(areaTool === name));
     }
+    selectOptions?.box.classList.toggle("hidden", areaTool !== "select");
+    areaButtons?.select.setAttribute("aria-expanded", String(areaTool === "select"));
     showActiveTool();
     pencilLine = null;
     scheduleLineEnds();
@@ -6317,6 +6597,10 @@
     const box = marquee;
     if (!page || !ui || !box) return;
     const tool = areaTool;
+    if (tool === "select" && selectSettings.mode === "freeform") {
+      drawLasso(app, page, down);
+      return;
+    }
     const bounds = page.getBoundingClientRect();
     /** @returns {number[]} the place, kept on the page */
     const clamp = (/** @type {number} */ x, /** @type {number} */ y) => [
@@ -6342,6 +6626,114 @@
         }
       },
     });
+  }
+
+  /**
+   * Draws the shape a freeform selection's drag makes by hand, on the page it
+   * started on, closed from its end back to its start, and then selects what
+   * it reaches, adding to the selection with Shift or ⌘. A click clears the
+   * selection, as the rectangle's does.
+   *
+   * @param {any} app
+   * @param {HTMLElement} page
+   * @param {PointerEvent} down
+   */
+  function drawLasso(app, page, down) {
+    const ui = uiManager(app);
+    const shape = lasso ?? addLasso();
+    const path = shape?.firstElementChild;
+    if (!ui || !shape || !path) return;
+    const bounds = page.getBoundingClientRect();
+    /** @returns {number[]} the place, kept on the page */
+    const clamp = (/** @type {number} */ x, /** @type {number} */ y) => [
+      Math.min(Math.max(x, bounds.left), bounds.right),
+      Math.min(Math.max(y, bounds.top), bounds.bottom),
+    ];
+    /** @type {number[]} x, y pairs in the window */
+    const points = clamp(down.clientX, down.clientY);
+    let [left, top, right, bottom] = [points[0], points[1], points[0], points[1]];
+    const show = () => {
+      let d = `M${points[0]} ${points[1]}`;
+      for (let i = 2; i < points.length; i += 2) d += `L${points[i]} ${points[i + 1]}`;
+      path.setAttribute("d", `${d}Z`);
+      shape.style.display = "";
+    };
+    followAreaDrag(down, {
+      move(event) {
+        const events = event.getCoalescedEvents?.() ?? [];
+        for (const { clientX, clientY } of events.length > 0 ? events : [event]) {
+          const [x, y] = clamp(clientX, clientY);
+          const [lastX, lastY] = points.slice(-2);
+          if (Math.hypot(x - lastX, y - lastY) < 1) continue;
+          points.push(x, y);
+          [left, top] = [Math.min(left, x), Math.min(top, y)];
+          [right, bottom] = [Math.max(right, x), Math.max(bottom, y)];
+        }
+        show();
+      },
+      end(cancelled) {
+        shape.style.display = "none";
+        path.removeAttribute("d");
+        if (cancelled) return;
+        if (!addsToSelection(down)) commitDrawing(ui);
+        const big = Math.hypot(right - left, bottom - top) >= CLICK_SLOP;
+        if (big && points.length >= 6) selectInShape(app, page, points);
+      },
+    });
+  }
+
+  /** @returns {SVGSVGElement | null} the shape a freeform selection shows, made at its first */
+  function addLasso() {
+    const outerContainer = document.getElementById("outerContainer");
+    if (!outerContainer) return null;
+    lasso = document.createElementNS(SVG_NS, "svg");
+    lasso.id = "pdflionLasso";
+    lasso.setAttribute("aria-hidden", "true");
+    lasso.append(document.createElementNS(SVG_NS, "path"));
+    lasso.style.display = "none";
+    outerContainer.append(lasso);
+    return lasso;
+  }
+
+  /**
+   * Selects the drawings, highlights, text boxes and images a shape drawn
+   * by hand on a page reaches, adding them to the selection.
+   *
+   * @param {any} app
+   * @param {HTMLElement} page
+   * @param {number[]} points the shape's outline, x, y pairs in the window
+   */
+  function selectInShape(app, page, points) {
+    const ui = uiManager(app);
+    const pageIndex = Number(page.dataset.pageNumber) - 1;
+    const view = app.pdfViewer.getPageView(pageIndex);
+    if (!ui || view?.div !== page || !view.viewport) return;
+    const { left, top } = page.getBoundingClientRect();
+    const shape = [];
+    for (let i = 0; i + 1 < points.length; i += 2) {
+      shape.push(
+        ...view.viewport.convertToPdfPoint(
+          points[i] - left - page.clientLeft,
+          points[i + 1] - top - page.clientTop,
+        ),
+      );
+    }
+    const geometry = window.PDFLionGeometry;
+    let count = 0;
+    for (const editor of selectableEditors(app, pageIndex)) {
+      if (editor.isSelected) continue;
+      const own = boxOf(editor);
+      const drawing = own ? null : drawingOfEditor(editor);
+      const reached = own
+        ? geometry.boxHitsShape(own, shape)
+        : !!drawing &&
+          (drawing.quads.some((quad) => geometry.boxHitsShape(quad, shape)) ||
+            drawing.strokes.some((stroke) => geometry.hitsShape(stroke, shape)));
+      if (!reached) continue;
+      ui.toggleSelected(editor);
+      count++;
+    }
+    logAction("Selected", `freeform, ${count}`);
   }
 
   /**
@@ -6518,8 +6910,86 @@
     container.addEventListener("contextmenu", (event) => openPageMenu(app, event));
     addLongPress(container, undefined, (down) => longPressOpensMenu(app, down));
     window.addEventListener("paste", (event) => pasteAtPlace(app, event), true);
+    // Before followEditorCopies(), which keeps what this adds.
+    followHighlightCopies(app);
     // The host's menu pastes through paste events, which have pdf.js's type.
     if (typeof window.pdflion.showPageMenu !== "function") followEditorCopies();
+  }
+
+  /**
+   * Has copies and cuts of the selection take its highlights along, which
+   * pdf.js leaves out of them (serialize() in src/display/editor/highlight.js
+   * answers null for copying), so that a selection of drawings, highlights,
+   * text boxes and images copies and pastes whole. The highlights are read
+   * before pdf.js's listeners, since a cut deletes them, and added to what
+   * pdf.js put on the clipboard after them, as data its paste deserializes.
+   *
+   * @param {any} app
+   */
+  function followHighlightCopies(app) {
+    /** @type {object[] | null} */
+    let highlights = null;
+    for (const type of ["copy", "cut"]) {
+      window.addEventListener(
+        type,
+        (event) => {
+          highlights = null;
+          const ui = uiManager(app);
+          if (!ui?.hasSelection || !isToolMode(app.pdfViewer?.annotationEditorMode)) return;
+          const selected = [...document.querySelectorAll(".highlightEditor.selectedEditor")]
+            .map((div) => ui.getEditor(div.id))
+            .filter((editor) => editor?.isSelected);
+          const copies = selected.map(highlightCopy).filter((copy) => copy !== null);
+          if (copies.length > 0) highlights = copies;
+        },
+        true,
+      );
+      window.addEventListener(type, (event) => {
+        const copies = highlights;
+        highlights = null;
+        const data = /** @type {ClipboardEvent} */ (event).clipboardData;
+        if (!copies || !data || !event.defaultPrevented) return;
+        /** @type {unknown} */
+        let editors = [];
+        try {
+          editors = JSON.parse(data.getData(EDITORS_TYPE) || "[]");
+        } catch {
+          // As if pdf.js had copied nothing.
+        }
+        const all = [...(Array.isArray(editors) ? editors : []), ...copies];
+        data.setData(EDITORS_TYPE, JSON.stringify(all));
+      });
+    }
+  }
+
+  /**
+   * @param {any} editor a highlight
+   * @returns {object | null} it as data the highlight's deserialize() takes,
+   *   as a copy: a free highlight's line, or a text highlight's boxes
+   */
+  function highlightCopy(editor) {
+    const outlines = editor._drawOutlines;
+    if (!outlines || editor.deleted || editor.isEmpty?.()) return null;
+    const rgba = colorValues(String(editor.color ?? ""));
+    const copy = {
+      annotationType: EDITOR_HIGHLIGHT,
+      pageIndex: editor.pageIndex,
+      rect: [...editor.getPDFRect()],
+      color: rgba ? rgba.slice(0, 3) : [255, 240, 102],
+      opacity: editor.opacity,
+    };
+    if (outlines.isFree) {
+      const [line] = outlines.serialize(editor.getPDFRect(), editor._drawRotation).points;
+      if (!line) return null;
+      return {
+        ...copy,
+        rotation: editor.rotation,
+        thickness: editor._drawingOptions?.thickness,
+        inkLists: [Array.from(line)],
+      };
+    }
+    const quadPoints = outlines.serializeQuadPoints(editor.pageTranslation, editor.pageDimensions);
+    return { ...copy, rotation: 0, quadPoints: Array.from(quadPoints) };
   }
 
   /**
@@ -6958,10 +7428,13 @@
   }
 
   /**
-   * Pastes the drawings, text boxes and images pdf.js copied, centred on a
-   * place: pdf.js's own paste puts them on the current page where they were,
-   * selected, so the place's page becomes the current one first, and they
-   * move from there. They're pasted in the select tool, to move them on.
+   * Pastes the drawings, highlights, text boxes and images pdf.js copied,
+   * centred together on a place: pdf.js's own paste puts them on the current
+   * page where they were, selected, so the place's page becomes the current
+   * one first, and they move from there. Highlights can't move once pasted
+   * (translateInPage() in src/display/editor/highlight.js does nothing), so
+   * they're pasted where they go. They're pasted in the select tool, to
+   * move them on.
    *
    * @param {any} app
    * @param {Place} place
@@ -6970,6 +7443,18 @@
   async function pasteEditorsAt(app, place, json) {
     const ui = uiManager(app);
     if (!ui || app.pdfViewer.annotationEditorMode === EDITOR_DISABLE) return;
+    /** @type {unknown} */
+    let copied;
+    try {
+      copied = JSON.parse(json);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(copied) || copied.length === 0) return;
+    const shift = shiftTo(copied, place.point, app.pdfViewer.getPageView(place.pageIndex)?.pdfPage?.view);
+    const data = copied.map((editor) =>
+      editor?.annotationType === EDITOR_HIGHLIGHT ? shiftedHighlight(editor, shift) : editor,
+    );
     const toolBefore = currentTool(app);
     if (areaTool !== "select") {
       const changed =
@@ -6981,15 +7466,73 @@
     }
     ui.onPageChanging({ pageNumber: place.pageIndex + 1 });
     const before = new Set(ui.getEditors(place.pageIndex));
+    const text = JSON.stringify(data);
     await ui.paste({
       preventDefault() {},
-      clipboardData: { items: [], getData: (/** @type {string} */ type) => (type === EDITORS_TYPE ? json : "") },
+      clipboardData: { items: [], getData: (/** @type {string} */ type) => (type === EDITORS_TYPE ? text : "") },
     });
+    // In the order they were copied, as pdf.js adds them.
     const pasted = [...ui.getEditors(place.pageIndex)].filter(
       (editor) => editor.isSelected && !before.has(editor),
     );
-    moveEditorsTo(pasted, place.point);
+    if (pasted.length !== data.length) {
+      logAction("Paste", `${pasted.length} of ${data.length} pasted`);
+    }
+    pasted.forEach((editor, index) => {
+      if (editor.editorType === "highlight") return;
+      // pdf.js may have moved a copy from where it was, so from where it is.
+      const rect = editor.getPDFRect?.();
+      const wanted = data[index]?.rect;
+      if (!rect || !Array.isArray(wanted)) return;
+      moveEditorBy(editor, [
+        (wanted[0] + wanted[2] - rect[0] - rect[2]) / 2 + shift[0],
+        (wanted[1] + wanted[3] - rect[1] - rect[3]) / 2 + shift[1],
+      ]);
+    });
     returnAfterPaste(toolBefore);
+  }
+
+  /**
+   * @param {any[]} copied what pdf.js copied, each with its rect
+   * @param {number[]} point in PDF coordinates
+   * @param {number[]} [page] the page's box, x1, y1, x2, y2
+   * @returns {number[]} how far to move them, in PDF coordinates, so that
+   *   the middle of the box around them is at the point, kept on the page
+   *   as far as it fits, so that they keep their places to each other
+   */
+  function shiftTo(copied, point, page) {
+    const boxes = copied
+      .map((editor) => editor?.rect)
+      .filter((rect) => Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite));
+    if (boxes.length === 0) return [0, 0];
+    const xs = boxes.flatMap(([x1, , x2]) => [x1, x2]);
+    const ys = boxes.flatMap(([, y1, , y2]) => [y1, y2]);
+    const [left, bottom, right, top] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    let dx = point[0] - (left + right) / 2;
+    let dy = point[1] - (bottom + top) / 2;
+    if (page) {
+      /** @param {number} d @param {number} low @param {number} high @param {number} min @param {number} max */
+      const keep = (d, low, high, min, max) =>
+        high - low > max - min ? d : Math.min(Math.max(d, min - low), max - high);
+      dx = keep(dx, left, right, Math.min(page[0], page[2]), Math.max(page[0], page[2]));
+      dy = keep(dy, bottom, top, Math.min(page[1], page[3]), Math.max(page[1], page[3]));
+    }
+    return [dx, dy];
+  }
+
+  /**
+   * @param {any} highlight as highlightCopy() makes it
+   * @param {number[]} shift in PDF coordinates
+   * @returns {any} it moved by the shift: its rect, and its line or boxes
+   */
+  function shiftedHighlight(highlight, [dx, dy]) {
+    /** @param {unknown} points x, y pairs @returns {number[]} */
+    const moved = (points) =>
+      Array.from(/** @type {ArrayLike<number>} */ (points ?? []), (value, i) => value + (i % 2 ? dy : dx));
+    const copy = { ...highlight, rect: moved(highlight.rect) };
+    if (highlight.quadPoints) copy.quadPoints = moved(highlight.quadPoints);
+    if (Array.isArray(highlight.inkLists)) copy.inkLists = highlight.inkLists.map(moved);
+    return copy;
   }
 
   /**
@@ -7004,26 +7547,19 @@
   }
 
   /**
-   * Moves editors together so that the middle of the box around them is at a
-   * point, without a step to undo of its own: undoing the paste removes them.
+   * Moves an editor by a shift, without a step to undo of its own: undoing
+   * the paste removes it.
    *
-   * @param {any[]} editors on one page
-   * @param {number[]} point in PDF coordinates
+   * @param {any} editor
+   * @param {number[]} shift in PDF coordinates
    */
-  function moveEditorsTo(editors, point) {
-    const boxes = editors.map((editor) => editor.getPDFRect?.()).filter(Boolean);
-    if (boxes.length === 0) return;
-    const xs = boxes.flatMap(([x1, , x2]) => [x1, x2]);
-    const ys = boxes.flatMap(([, y1, , y2]) => [y1, y2]);
-    const dx = point[0] - (Math.min(...xs) + Math.max(...xs)) / 2;
-    const dy = point[1] - (Math.min(...ys) + Math.max(...ys)) / 2;
-    for (const editor of editors) {
-      // translateInPage() takes a move down the page as positive, turned as
-      // the page shows.
-      const [x, y] = editor.pageTranslationToScreen(dx, -dy);
-      editor.translateInPage(x, y);
-      editor.translationDone();
-    }
+  function moveEditorBy(editor, [dx, dy]) {
+    if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+    // translateInPage() takes a move down the page as positive, turned as
+    // the page shows.
+    const [x, y] = editor.pageTranslationToScreen(dx, -dy);
+    editor.translateInPage(x, y);
+    editor.translationDone();
   }
 
   /**
@@ -7048,6 +7584,72 @@
     });
     container.prepend(button, createElement("div", { className: "horizontalToolbarSeparator" }));
     return button;
+  }
+
+  /**
+   * Adds the pages' colours to the ⋮ menu, after pen-only drawing: Original
+   * Colours, Sepia and Dark, one of them on, as pdf.js shows its scroll
+   * modes. They change how every tab shows its pages, never the document.
+   *
+   * @param {any} app
+   * @returns {Partial<Record<PageColors, HTMLButtonElement>>}
+   */
+  function addPageColorItems(app) {
+    const container = document.getElementById("secondaryToolbarButtonContainer");
+    if (!container) return {};
+    /** @type {[PageColors, string][]} */
+    const choices = [
+      ["original", t("pageColorsOriginal")],
+      ["sepia", t("pageColorsSepia")],
+      ["dark", t("pageColorsDark")],
+    ];
+    /** @type {Partial<Record<PageColors, HTMLButtonElement>>} */
+    const items = {};
+    const group = createElement("div", { id: "pdflionPageColors", role: "group", ariaLabel: t("pageColors") });
+    for (const [colors, label] of choices) {
+      const id = `pdflionSecondaryPageColors${colors[0].toUpperCase()}${colors.slice(1)}`;
+      const button = makeButton(id, "toolbarButton labeled pdflionPageColorsItem", label);
+      button.setAttribute("role", "menuitemradio");
+      button.addEventListener("click", () => {
+        storePageColors(colors);
+        app.secondaryToolbar?.close();
+      });
+      group.append(button);
+      items[colors] = button;
+    }
+    container.prepend(group, createElement("div", { className: "horizontalToolbarSeparator" }));
+    showPageColors(pageColors, items);
+    return items;
+  }
+
+  /**
+   * Shows the pages in their colours, as main sends them: overrides.css tints
+   * or darkens the pages, with their drawings, annotations and images, by
+   * the class of #outerContainer.
+   *
+   * @param {PageColors | undefined} colors
+   * @param {Partial<Record<PageColors, HTMLButtonElement>>} [items]
+   */
+  function showPageColors(colors, items = pageColorItems) {
+    pageColors = colors === "sepia" || colors === "dark" ? colors : "original";
+    const outerContainer = document.getElementById("outerContainer");
+    outerContainer?.classList.toggle("pdflionSepia", pageColors === "sepia");
+    outerContainer?.classList.toggle("pdflionDark", pageColors === "dark");
+    for (const [name, item] of Object.entries(items)) {
+      item?.setAttribute("aria-checked", String(name === pageColors));
+      item?.classList.toggle("toggled", name === pageColors);
+    }
+  }
+
+  /**
+   * Has main keep the pages' colours, which it sends every tab.
+   *
+   * @param {PageColors} colors
+   */
+  function storePageColors(colors) {
+    showPageColors(colors);
+    logAction("Page colours", colors);
+    window.pdflion.setToolSettings({ pageColors: colors });
   }
 
   /**

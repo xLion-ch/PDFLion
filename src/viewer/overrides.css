@@ -469,9 +469,10 @@
 
 /*
  * The eraser (bridge.js), in its option box: Line and Object, as labelled
- * radio buttons, and its size.
+ * radio buttons, and its size. The select tool's has Rectangle and Freeform.
  */
-#pdflionEditorEraserParamsToolbar .editorParamsSetter[role="radiogroup"] {
+:is(#pdflionEditorEraserParamsToolbar, #pdflionEditorSelectParamsToolbar)
+  .editorParamsSetter[role="radiogroup"] {
   justify-content: flex-start;
   gap: 16px;
 }
@@ -613,6 +614,25 @@
   }
 }
 
+/* The shape a freeform selection draws by hand, in the window's pixels. */
+#pdflionLasso {
+  position: fixed;
+  inset: 0;
+  z-index: 100001;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+
+  > path {
+    fill: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
+    stroke: var(--md-sys-color-primary);
+    stroke-width: 1px;
+    stroke-dasharray: 4 3;
+    stroke-linejoin: round;
+  }
+}
+
 @keyframes pdflionFlash {
   from {
     background-color: white;
@@ -665,6 +685,19 @@
  */
 #pdflionSecondaryPenOnly::before {
   mask-image: url(/pdflion/icons/stylus.svg);
+}
+
+/* The pages' colours, in the ⋮ menu. */
+#pdflionSecondaryPageColorsOriginal::before {
+  mask-image: url(/pdflion/icons/light_mode.svg);
+}
+
+#pdflionSecondaryPageColorsSepia::before {
+  mask-image: url(/pdflion/icons/menu_book.svg);
+}
+
+#pdflionSecondaryPageColorsDark::before {
+  mask-image: url(/pdflion/icons/dark_mode.svg);
 }
 
 /* The eraser's circle, centred on the pointer. bridge.js sizes and places it. */
@@ -904,6 +937,51 @@
 #viewerContainer .canvasWrapper svg:is(.draw, .highlight) {
   z-index: 1;
   pointer-events: none;
+}
+
+/*
+ * The pages' colours (bridge.js's showPageColors()): sepia paper or dark
+ * pages, with what's drawn on them, as the view shows them only. Sepia maps
+ * white to the paper and black to a dark brown, and keeps colours; Dark
+ * inverts the pages and turns the hues back. Each layer is filtered on its
+ * own, since a filter on .canvasWrapper would make it a stacking context,
+ * which the drawings must stack out of (above). The thumbnails follow.
+ * Images, form fields and text boxes too, but not the editing handles,
+ * bars and outlines. High contrast keeps pdf.js's own page colours.
+ */
+@media not (forced-colors: active) {
+  #outerContainer.pdflionSepia {
+    --pdflion-page-filter: contrast(0.82) sepia(0.4) saturate(1.2) brightness(0.98);
+    --pdflion-page-color: rgb(250 246 217);
+  }
+
+  #outerContainer.pdflionDark {
+    --pdflion-page-filter: invert(0.9) hue-rotate(180deg);
+    --pdflion-page-color: rgb(26 26 26);
+
+    /* Multiplying, inverted, is screening. */
+    #viewerContainer .canvasWrapper svg.highlight {
+      --blend-mode: screen;
+    }
+  }
+
+  #outerContainer:is(.pdflionSepia, .pdflionDark) {
+    #viewerContainer .page {
+      background-color: var(--pdflion-page-color);
+    }
+
+    #viewerContainer .page :is(
+        .canvasWrapper > :is(canvas, svg:not(.highlightOutline)),
+        .annotationLayer,
+        .stampEditor canvas,
+        .freeTextEditor .internal,
+        .pdflionTextContent,
+        .pdflionTextCover
+      ),
+    #thumbnailsView .thumbnailImage {
+      filter: var(--pdflion-page-filter);
+    }
+  }
 }
 
 /* A highlight's outlines, which pdf.js draws on the page rather than in its editor. */
@@ -1870,6 +1948,11 @@ dialog .buttonRow {
     border-color: Highlight;
   }
 
+  #pdflionLasso > path {
+    fill: none;
+    stroke: Highlight;
+  }
+
   .pdflionLineEnd {
     border-color: Highlight;
     background-color: Canvas;
@@ -1946,9 +2029,27 @@ dialog .buttonRow {
   }
 }
 
-/* Over the saved box it was opened from, which the page still draws. */
-.pdflionReplacing .pdflionTextContent {
-  background-color: #ffffff;
+/*
+ * While a box is open, its page's editing layer stacks above Pencil's
+ * drawings, which otherwise cover the box's handles and bar.
+ */
+#viewerContainer .page .annotationEditorLayer:has(> .pdflionTextBox) {
+  z-index: 2;
+}
+
+/*
+ * The page without annotations, over the saved box an open box edits, which
+ * pdf.js still draws in the page's canvas (coverSavedBox()).
+ */
+.pdflionTextCover {
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* A FreeText's text shows on the page: no popup shows it again (hideTextPopups()). */
+.annotationLayer .popupAnnotation.pdflionNoPopup {
+  display: none !important;
 }
 
 .pdflionTextHandle {
@@ -2042,6 +2143,30 @@ dialog .buttonRow {
 .pdflionText-colour::before {
   content: "A";
   border-bottom: 4px solid var(--swatch, #000000);
+}
+
+/* A swatch of the box's background, struck through for none. */
+.pdflionText-background::before {
+  content: "";
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 3px;
+  background-color: var(--swatch, transparent);
+}
+
+/* Pseudo-elements can't go in :is(). */
+.pdflionText-background.pdflionNone::before,
+.pdflionTextColours .pdflionTextMenuItem.pdflionNone {
+  background-image: linear-gradient(
+    to top right,
+    transparent calc(50% - 1px),
+    #d93025 calc(50% - 1px),
+    #d93025 calc(50% + 1px),
+    transparent calc(50% + 1px)
+  );
 }
 
 /* The size's number shows, rather than a glyph. */

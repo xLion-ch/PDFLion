@@ -49,6 +49,8 @@ test("tool settings reach every tab, and last until the next launch", async ({ p
   const { app, page, userData } = await pdflion([first]);
   expect(await toolSettings(page)).toEqual({
     eraser: { mode: "object", size: 10 },
+    select: { mode: "rectangle" },
+    pageColors: "original",
     penOnly: false,
     penOnlyChosen: false,
     favourites: [],
@@ -64,6 +66,8 @@ test("tool settings reach every tab, and last until the next launch", async ({ p
 
   const changes = {
     eraser: { mode: "line", size: 20 },
+    select: { mode: "freeform" },
+    pageColors: "dark",
     penOnly: true,
     favourites: [pencil, text],
   };
@@ -479,6 +483,8 @@ test("a favourite's context menu removes it", async ({ pdflion }) => {
     .toEqual([
       {
         eraser: { mode: "object", size: 10 },
+        select: { mode: "rectangle" },
+        pageColors: "original",
         penOnly: false,
         penOnlyChosen: false,
         favourites: [text],

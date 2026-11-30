@@ -229,6 +229,42 @@ test("the select tool's rectangle selects drawings, which a drag moves and Delet
   expect(await page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(0);
 });
 
+test("the select tool's freeform shape selects what it goes round, and its mode is kept for every tab", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { page } = await pdflion([file]);
+  await drawStroke(page, [[100, 650], [200, 660]]);
+  await drawStroke(page, [[300, 650], [400, 660]]);
+  await page.locator("#pdflionEditorSelectButton").click();
+  const options = page.locator("#pdflionEditorSelectParamsToolbar");
+  await expect(options).toBeVisible();
+  await expect(options.getByRole("radio", { name: "Rectangle" })).toBeChecked();
+  await options.getByText("Freeform").click();
+
+  // A loop round the first, whose box the second's corner would reach.
+  const loop = [[80, 690], [150, 700], [230, 680], [240, 630], [150, 620], [80, 630], [80, 690]];
+  await drag(page, loop);
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([true, false]);
+  await expect(page.locator("#pdflionLasso")).toBeHidden();
+
+  // Shift adds, and a click elsewhere clears.
+  await page.keyboard.down("Shift");
+  await drag(page, loop.map(([x, y]) => [x + 200, y]));
+  await page.keyboard.up("Shift");
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([true, true]);
+  await page.mouse.click(...(await toWindow(page, 300, 560)));
+  await expect.poll(async () => (await editors(page)).map(({ selected }) => selected)).toEqual([false, false]);
+
+  // Kept, as the eraser's settings are.
+  await expect
+    .poll(() => page.evaluate(() => window.pdflion.getToolSettings().then((settings) => settings.select)))
+    .toEqual({ mode: "freeform" });
+  await page.locator("#editorInkButton").click();
+  await expect(options).toBeHidden();
+});
+
 test("the select tool's rectangle takes text boxes, and leaves what it doesn't reach", async ({
   pdflion,
 }) => {
@@ -524,6 +560,59 @@ test("the pages' menu copies selected drawings, pastes them where it opens, and 
     await openPageMenu(app, page, 150, 655);
     await clickContextMenu(app, "Delete");
     await expect.poll(async () => (await editors(page)).length).toBe(0);
+  } finally {
+    await restore();
+  }
+});
+
+test("the pages' menu copies drawings and highlights together, and pastes them as they were to each other", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { app, page } = await pdflion([file]);
+  const restore = await keepClipboard(app);
+  try {
+    await recordContextMenus(app);
+    await drawStroke(page, [[100, 650], [200, 660]]);
+    await page.locator("#editorHighlightButton").click();
+    await drag(page, [[120, 600], [260, 600]]);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await editors(page)).map(({ type }) => type)).toEqual(["ink", "highlight"]);
+    await page.locator("#pdflionEditorSelectButton").click();
+    await drag(page, [[80, 680], [280, 580]]);
+    await expect.poll(async () => (await editors(page)).every(({ selected }) => selected)).toBe(true);
+    await openPageMenu(app, page, 150, 655);
+    await clickContextMenu(app, "Copy");
+
+    await openPageMenu(app, page, 400, 480);
+    await clickContextMenu(app, "Paste");
+    await expect.poll(async () => (await editors(page)).length).toBe(4);
+    const [ink, highlight, pastedInk, pastedHighlight] = await editors(page);
+    expect([pastedInk.type, pastedHighlight.type]).toEqual(["ink", "highlight"]);
+    expect(pastedInk.selected && pastedHighlight.selected).toBe(true);
+    // Moved together, the middle of the box around them where the menu opened.
+    const shift = [pastedInk.box[0] - ink.box[0], pastedInk.box[1] - ink.box[1]];
+    expect(Math.abs(pastedHighlight.box[0] - highlight.box[0] - shift[0])).toBeLessThanOrEqual(2);
+    expect(Math.abs(pastedHighlight.box[1] - highlight.box[1] - shift[1])).toBeLessThanOrEqual(2);
+    const around = [
+      Math.min(pastedInk.box[0], pastedHighlight.box[0]),
+      Math.min(pastedInk.box[1], pastedHighlight.box[1]),
+      Math.max(pastedInk.box[2], pastedHighlight.box[2]),
+      Math.max(pastedInk.box[3], pastedHighlight.box[3]),
+    ];
+    expect(centredOn(around, [400, 480])).toBe(true);
+
+    // One step to undo, and Cut takes both.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await editors(page)).length).toBe(2);
+    await drag(page, [[80, 680], [280, 580]]);
+    await openPageMenu(app, page, 150, 655);
+    await clickContextMenu(app, "Cut");
+    await expect.poll(async () => (await editors(page)).length).toBe(0);
+    await openPageMenu(app, page, 400, 480);
+    await clickContextMenu(app, "Paste");
+    await expect.poll(async () => (await editors(page)).map(({ type }) => type)).toEqual(["ink", "highlight"]);
   } finally {
     await restore();
   }

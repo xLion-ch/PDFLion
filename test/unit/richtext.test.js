@@ -166,4 +166,10 @@ describe("richtext.js in PDF", () => {
     assert.ok(xhtml.includes("&#8226; </span>"));
     assert.ok([...xhtml].every((c) => c.charCodeAt(0) < 127));
   });
+
+  it("fills a background over the whole box, in a colour the box offers", () => {
+    assert.equal(RichText.backgroundStream("#fef7cd", 200, 14.4), "0.996 0.969 0.804 rg 0 0 200 14.4 re f");
+    deepEqual(RichText.rgb("#ffffff"), [1, 1, 1]);
+    assert.ok(RichText.BACKGROUNDS.every(RichText.isColour));
+  });
 });

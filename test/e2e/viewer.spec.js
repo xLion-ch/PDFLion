@@ -3,6 +3,7 @@ import {
   documentPage,
   documentPages,
   expect,
+  isEdited,
   openFile,
   readFromMain,
   rendered,
@@ -36,6 +37,47 @@ test("the viewer loads the eraser's geometry", async ({ pdflion }) => {
     [0, 0, 40, 0],
     [60, 0, 100, 0],
   ]);
+});
+
+test("the ⋮ menu's page colours show every tab's pages sepia or dark, and change nothing", async ({
+  pdflion,
+}) => {
+  const dir = await tempDir();
+  const [first, second] = [await tracemonkey(dir, "first.pdf"), await tracemonkey(dir, "second.pdf")];
+  const { app, page } = await pdflion([first]);
+  await rendered(page);
+  const filter = (/** @type {import("./pdflion.js").Page} */ on) =>
+    on.evaluate(() => {
+      const canvas = document.querySelector('.page[data-page-number="1"] .canvasWrapper > canvas');
+      return canvas ? getComputedStyle(canvas).filter : null;
+    });
+  expect(await filter(page)).toBe("none");
+  await expect(page.locator("#pdflionSecondaryPageColorsOriginal")).toHaveAttribute("aria-checked", "true");
+
+  await page.locator("#secondaryToolbarToggleButton").click();
+  await page.locator("#pdflionSecondaryPageColorsDark").click();
+  await expect(page.locator("#outerContainer")).toHaveClass(/\bpdflionDark\b/);
+  expect(await filter(page)).toContain("invert");
+  await expect(page.locator("#pdflionSecondaryPageColorsDark")).toHaveAttribute("aria-checked", "true");
+  expect(await isEdited(app, page)).toBe(false);
+
+  // Every tab, as tool settings are.
+  await openFile(app, second);
+  const other = await documentPage(app, "second.pdf");
+  await rendered(other);
+  await expect(other.locator("#outerContainer")).toHaveClass(/\bpdflionDark\b/);
+
+  await other.locator("#secondaryToolbarToggleButton").click();
+  await other.locator("#pdflionSecondaryPageColorsSepia").click();
+  await expect(other.locator("#outerContainer")).toHaveClass(/\bpdflionSepia\b/);
+  expect(await filter(other)).toContain("sepia");
+  await expect(page.locator("#outerContainer")).toHaveClass(/\bpdflionSepia\b/);
+  await expect(page.locator("#outerContainer")).not.toHaveClass(/\bpdflionDark\b/);
+
+  await other.locator("#secondaryToolbarToggleButton").click();
+  await other.locator("#pdflionSecondaryPageColorsOriginal").click();
+  await expect(other.locator("#outerContainer")).not.toHaveClass(/\bpdflionSepia\b/);
+  expect(await filter(other)).toBe("none");
 });
 
 test("opening a file again keeps its tab, and another file opens as a tab", async ({

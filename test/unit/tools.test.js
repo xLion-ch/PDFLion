@@ -4,10 +4,12 @@ import {
   addFavourites,
   changeToolSettings,
   DEFAULT_ERASER,
+  DEFAULT_SELECT,
   MAX_FAVOURITES,
   parseEraser,
   parseFavourite,
   parseFavourites,
+  parseSelect,
   parseToolSettings,
   readToolSettings,
   removeFavourite,
@@ -177,6 +179,21 @@ describe("tools parseToolSettings", () => {
     });
   });
 
+  it("takes the select tool's mode", () => {
+    assert.deepEqual(parseToolSettings({ select: { mode: "freeform" } }), { select: { mode: "freeform" } });
+    assert.equal(parseToolSettings({ select: { mode: "lasso" } }), null);
+    assert.equal(parseToolSettings({ select: undefined }), null);
+  });
+
+  it("takes the pages' colours", () => {
+    for (const pageColors of ["original", "sepia", "dark"]) {
+      assert.deepEqual(parseToolSettings({ pageColors }), { pageColors });
+    }
+    for (const pageColors of ["night", "", null, true]) {
+      assert.equal(parseToolSettings({ pageColors }), null, String(pageColors));
+    }
+  });
+
   it("drops repeated favourites", () => {
     assert.deepEqual(parseToolSettings({ favourites: [text, text] }), { favourites: [text] });
   });
@@ -199,12 +216,22 @@ describe("tools parseToolSettings", () => {
   }
 });
 
+describe("tools parseSelect", () => {
+  it("takes a rectangle or a freeform shape, and nothing else", () => {
+    assert.deepEqual(parseSelect({ mode: "rectangle" }), { mode: "rectangle" });
+    assert.deepEqual(parseSelect({ mode: "freeform", size: 3 }), { mode: "freeform" });
+    for (const value of [{ mode: "circle" }, {}, null, "freeform", []]) {
+      assert.equal(parseSelect(value), null, JSON.stringify(value));
+    }
+  });
+});
+
 describe("tools readToolSettings", () => {
   it("reads what state.json holds", () => {
     const eraser = { mode: "line", size: 30 };
     assert.deepEqual(
       readToolSettings({ eraser, penOnly: true, penOnlyChosen: true }, [pencil, highlight]),
-      { eraser, penOnly: true, penOnlyChosen: true, favourites: [pencil, highlight] },
+      { eraser, select: DEFAULT_SELECT, pageColors: "original", penOnly: true, penOnlyChosen: true, favourites: [pencil, highlight] },
     );
   });
 
@@ -212,6 +239,8 @@ describe("tools readToolSettings", () => {
     const settings = readToolSettings(undefined, undefined);
     assert.deepEqual(settings, {
       eraser: { mode: "object", size: 10 },
+      select: { mode: "rectangle" },
+      pageColors: "original",
       penOnly: false,
       penOnlyChosen: false,
       favourites: [],
@@ -236,6 +265,20 @@ describe("tools readToolSettings", () => {
     for (const penOnlyChosen of [1, "true", null, {}]) {
       const { penOnlyChosen: chosen } = readToolSettings({ penOnlyChosen }, []);
       assert.equal(chosen, false, String(penOnlyChosen));
+    }
+  });
+
+  it("reads the select tool's mode, and falls back to the rectangle", () => {
+    assert.deepEqual(readToolSettings({ select: { mode: "freeform" } }, []).select, { mode: "freeform" });
+    for (const toolSettings of [{ select: { mode: "lasso" } }, {}, undefined]) {
+      assert.deepEqual(readToolSettings(toolSettings, []).select, DEFAULT_SELECT);
+    }
+  });
+
+  it("reads the pages' colours, and falls back to the original ones", () => {
+    assert.equal(readToolSettings({ pageColors: "dark" }, []).pageColors, "dark");
+    for (const pageColors of ["night", 1, undefined]) {
+      assert.equal(readToolSettings({ pageColors }, []).pageColors, "original");
     }
   });
 
