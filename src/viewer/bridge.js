@@ -104,6 +104,12 @@
    */
   const FINGERS_TIME = 500;
 
+  /**
+   * How long, in ms, pages a pinch held past where they can scroll take to
+   * settle back once the fingers lift.
+   */
+  const PINCH_SETTLE_TIME = 250;
+
   /** The pages' own scrollbar's thumb is at least this tall, in CSS pixels. */
   const SCROLL_THUMB_MIN = 48;
 
@@ -1322,6 +1328,8 @@
     loadDocumentsInParts(app);
     // pdf.js hasn't bound its events yet.
     addFilesAsPageChanges(app);
+    // Nor its TouchManager, which binds the pinch's callbacks.
+    holdPaperWhilePinching(app);
     // The DOM is parsed, and pdf.js hasn't bound its toolbar yet.
     overviewButton = addOverviewButton(app);
     pageButtons = [addInsertButton(app), ...addOverviewTools(app)].filter((button) => !!button);
@@ -7837,6 +7845,192 @@
     return (
       penOnly && event.pointerType === "touch" && isToolMode(app.pdfViewer?.annotationEditorMode)
     );
+  }
+
+  /**
+   * Keeps the paper under the fingers of a pinch, as iPadOS does. pdf.js
+   * zooms about the fingers' midpoint as if it could always scroll there,
+   * but a page narrower than the view stays centred, and the pages stop at
+   * the document's edges, so the paper slid away from the fingers, and
+   * jumped back once the pages could scroll again.
+   *
+   * The pinch holds the point of the page under its midpoint where it
+   * began. After each of pdf.js's zooms and pans, the pages scroll to put
+   * that point back under the midpoint, and what they can't scroll,
+   * #viewerContainer makes up by moving, clipped to its place, and settles
+   * back as the fingers lift. Moving #viewer instead would shrink what the
+   * container scrolls, which clamps its scrolling. pdf.js binds the
+   * callbacks as its TouchManager is made, so this goes before.
+   *
+   * @param {any} app
+   */
+  function holdPaperWhilePinching(app) {
+    const { touchPinchCallback, touchPanCallback, touchPinchEndCallback } = app;
+    if (
+      typeof touchPinchCallback !== "function" ||
+      typeof touchPanCallback !== "function" ||
+      typeof touchPinchEndCallback !== "function"
+    ) {
+      return;
+    }
+    /**
+     * The point held, as shares of its page's content box, which zooming
+     * and turning keep.
+     * @type {{ page: HTMLElement, x: number, y: number } | null}
+     */
+    let held = null;
+    /** How far the container is moved, in CSS pixels. */
+    let shift = [0, 0];
+    /** The fingers' midpoint, in the viewer's CSS pixels, by the last touch event. */
+    let fingers = /** @type {number[] | null} */ (null);
+    /** @type {Animation | null} the container settling back after a pinch */
+    let settling = null;
+    /** @param {TouchEvent} event */
+    const followFingers = ({ touches }) => {
+      fingers =
+        touches.length >= 2
+          ? [
+              (touches[0].clientX + touches[1].clientX) / 2,
+              (touches[0].clientY + touches[1].clientY) / 2,
+            ]
+          : null;
+    };
+    // Before pdf.js's TouchManager, whose listeners are on window too.
+    for (const type of ["touchstart", "touchmove"]) {
+      window.addEventListener(type, /** @type {EventListener} */ (followFingers), {
+        capture: true,
+        passive: true,
+      });
+    }
+
+    const pinching = () => !!app.pdfDocument && !app.pdfViewer?.isInPresentationMode;
+
+    /**
+     * @param {number[]} by
+     * @returns {Keyframe} the container moved by that much, and clipped to
+     *   where it is unmoved, so that it never covers the toolbar
+     */
+    const moved = ([x, y]) => ({
+      translate: `${x}px ${y}px`,
+      clipPath: `inset(${Math.max(0, -y)}px ${Math.max(0, x)}px ${Math.max(0, y)}px ${Math.max(0, -x)}px)`,
+    });
+
+    /**
+     * @param {HTMLElement} container
+     * @param {number[]} by
+     */
+    const move = (container, by) => {
+      shift = by;
+      const { translate, clipPath } = by[0] || by[1] ? moved(by) : { translate: "", clipPath: "" };
+      container.style.translate = /** @type {string} */ (translate);
+      container.style.clipPath = /** @type {string} */ (clipPath);
+    };
+
+    /**
+     * @param {HTMLElement} page
+     * @returns {number[]} the place of the point held on it, without the
+     *   container's move
+     */
+    const placeOf = (page) => {
+      const box = page.getBoundingClientRect();
+      // The content box, without the page's border, which doesn't zoom.
+      const { x, y } = /** @type {NonNullable<typeof held>} */ (held);
+      return [
+        box.left + page.clientLeft + x * page.clientWidth - shift[0],
+        box.top + page.clientTop + y * page.clientHeight - shift[1],
+      ];
+    };
+
+    /**
+     * Holds the point under the fingers, at the gesture's first move.
+     *
+     * @param {number} x
+     * @param {number} y
+     */
+    const hold = (x, y) => {
+      if (held?.page.isConnected) return;
+      const { container } = app.pdfViewer;
+      if (settling) {
+        // A pinch while the last one settles takes the pages from where they are.
+        const now = getComputedStyle(container).translate.split(" ").map(parseFloat);
+        settling.cancel();
+        settling = null;
+        move(container, [now[0] || 0, now[1] || 0]);
+      }
+      const page = /** @type {HTMLElement | null} */ (
+        document.elementFromPoint(x, y)?.closest(".page[data-page-number]") ??
+          app.pdfViewer.getPageView(app.pdfViewer.currentPageNumber - 1)?.div ??
+          null
+      );
+      if (!page || !(page.clientWidth > 0 && page.clientHeight > 0)) return;
+      const box = page.getBoundingClientRect();
+      held = {
+        page,
+        x: (x - box.left - page.clientLeft) / page.clientWidth,
+        y: (y - box.top - page.clientTop) / page.clientHeight,
+      };
+    };
+
+    /**
+     * Puts the point held under the fingers: as far as the pages scroll,
+     * and the rest by moving the container.
+     *
+     * @param {number} x
+     * @param {number} y
+     */
+    const keepUnder = (x, y) => {
+      const page = held?.page;
+      if (!page?.isConnected) return;
+      const [fromX, fromY] = placeOf(page);
+      // pdf.js's own, which keeps what the browser rounds off.
+      app.pdfViewer.panBy(x - fromX, y - fromY);
+      const [atX, atY] = placeOf(page);
+      // Scrolling puts the pages at whole device pixels.
+      const rest = (/** @type {number} */ d) => (Math.abs(d) < 1 ? 0 : d);
+      move(app.pdfViewer.container, [rest(x - atX), rest(y - atY)]);
+    };
+
+    app.touchPinchCallback = function (
+      /** @type {number[]} */ origin,
+      /** @type {number} */ prevDistance,
+      /** @type {number} */ distance,
+      /** @type {number} */ panX,
+      /** @type {number} */ panY,
+    ) {
+      if (pinching()) hold(origin[0], origin[1]);
+      touchPinchCallback.call(this, origin, prevDistance, distance, panX, panY);
+      if (pinching()) keepUnder(origin[0] + panX, origin[1] + panY);
+    };
+    app.touchPanCallback = function (/** @type {number} */ dx, /** @type {number} */ dy) {
+      const at = fingers;
+      if (!at || !pinching()) {
+        touchPanCallback.call(this, dx, dy);
+        return;
+      }
+      hold(at[0] - dx, at[1] - dy);
+      touchPanCallback.call(this, dx, dy);
+      keepUnder(at[0], at[1]);
+    };
+    app.touchPinchEndCallback = function () {
+      touchPinchEndCallback.call(this);
+      held = null;
+      const container = app.pdfViewer?.container;
+      const from = shift;
+      if (!container || !(from[0] || from[1])) return;
+      move(container, [0, 0]);
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      const animation = container.animate([moved(from), moved([0, 0])], {
+        duration: PINCH_SETTLE_TIME,
+        easing: "cubic-bezier(0.2, 0, 0, 1)",
+      });
+      settling = animation;
+      animation.finished.then(
+        () => {
+          if (settling === animation) settling = null;
+        },
+        () => {},
+      );
+    };
   }
 
   /**
