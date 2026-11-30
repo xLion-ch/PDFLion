@@ -529,6 +529,59 @@ test("the pages' menu copies selected drawings, pastes them where it opens, and 
   }
 });
 
+test("the pages' menu copies drawings and highlights together, and pastes them as they were to each other", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { app, page } = await pdflion([file]);
+  const restore = await keepClipboard(app);
+  try {
+    await recordContextMenus(app);
+    await drawStroke(page, [[100, 650], [200, 660]]);
+    await page.locator("#editorHighlightButton").click();
+    await drag(page, [[120, 600], [260, 600]]);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await editors(page)).map(({ type }) => type)).toEqual(["ink", "highlight"]);
+    await page.locator("#pdflionEditorSelectButton").click();
+    await drag(page, [[80, 680], [280, 580]]);
+    await expect.poll(async () => (await editors(page)).every(({ selected }) => selected)).toBe(true);
+    await openPageMenu(app, page, 150, 655);
+    await clickContextMenu(app, "Copy");
+
+    await openPageMenu(app, page, 400, 480);
+    await clickContextMenu(app, "Paste");
+    await expect.poll(async () => (await editors(page)).length).toBe(4);
+    const [ink, highlight, pastedInk, pastedHighlight] = await editors(page);
+    expect([pastedInk.type, pastedHighlight.type]).toEqual(["ink", "highlight"]);
+    expect(pastedInk.selected && pastedHighlight.selected).toBe(true);
+    // Moved together, the middle of the box around them where the menu opened.
+    const shift = [pastedInk.box[0] - ink.box[0], pastedInk.box[1] - ink.box[1]];
+    expect(Math.abs(pastedHighlight.box[0] - highlight.box[0] - shift[0])).toBeLessThanOrEqual(2);
+    expect(Math.abs(pastedHighlight.box[1] - highlight.box[1] - shift[1])).toBeLessThanOrEqual(2);
+    const around = [
+      Math.min(pastedInk.box[0], pastedHighlight.box[0]),
+      Math.min(pastedInk.box[1], pastedHighlight.box[1]),
+      Math.max(pastedInk.box[2], pastedHighlight.box[2]),
+      Math.max(pastedInk.box[3], pastedHighlight.box[3]),
+    ];
+    expect(centredOn(around, [400, 480])).toBe(true);
+
+    // One step to undo, and Cut takes both.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await editors(page)).length).toBe(2);
+    await drag(page, [[80, 680], [280, 580]]);
+    await openPageMenu(app, page, 150, 655);
+    await clickContextMenu(app, "Cut");
+    await expect.poll(async () => (await editors(page)).length).toBe(0);
+    await openPageMenu(app, page, 400, 480);
+    await clickContextMenu(app, "Paste");
+    await expect.poll(async () => (await editors(page)).map(({ type }) => type)).toEqual(["ink", "highlight"]);
+  } finally {
+    await restore();
+  }
+});
+
 test("Add Image from File… in the pages' menu puts the image chosen where it opened", async ({
   pdflion,
 }) => {

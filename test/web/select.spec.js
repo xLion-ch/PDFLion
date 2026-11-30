@@ -203,6 +203,60 @@ test("the page's own menu copies a drawing, and its Paste puts it there, though 
   expect(await editors(frame)).toHaveLength(2);
 });
 
+test("the page's own menu copies drawings and a highlight together, and pastes them as they were to each other", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame, 0.3);
+  // Apart in time, or pdf.js takes the second press for a double one.
+  await frame.waitForTimeout(600);
+  await drawStroke(page, frame, 0.4);
+  await frame.locator("#editorHighlightButton").click();
+  const box = /** @type {{ x: number, y: number, width: number, height: number }} */ (
+    await frame.locator(FIRST_PAGE).boundingBox()
+  );
+  await page.mouse.move(...(await inPage(frame, [box.x + box.width * 0.2, box.y + 120])));
+  await page.mouse.down();
+  await page.mouse.move(...(await inPage(frame, [box.x + box.width * 0.7, box.y + 125])), { steps: 10 });
+  await page.mouse.up();
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).map(({ type }) => type).sort()).toEqual([
+    "highlight",
+    "ink",
+    "ink",
+  ]);
+  // The select tool's rectangle around them all.
+  await page.mouse.move(...(await inPage(frame, [box.x + 2, box.y + 60])));
+  await page.mouse.down();
+  await page.mouse.move(...(await inPage(frame, [box.x + box.width * 0.9, box.y + 340])), { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(async () => (await editors(frame)).every(({ selected }) => selected)).toBe(true);
+  const originals = await editors(frame);
+  await page.mouse.click(...(await inPage(frame, originals[0].middle)), { button: "right" });
+  const menu = frame.locator("#pdflionPageMenu");
+  await menu.getByRole("menuitem", { name: "Copy" }).click();
+
+  await frame.evaluate(() => {
+    Clipboard.prototype.read = async () => [];
+  });
+  const at = [box.x + box.width * 0.5, box.y + 450];
+  await page.mouse.click(...(await inPage(frame, at)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(6);
+  const pasted = (await editors(frame)).slice(3);
+  expect(pasted.map(({ type }) => type)).toEqual(originals.map(({ type }) => type));
+  expect(pasted.every(({ selected }) => selected)).toBe(true);
+  // Each moved as far as the others.
+  const shift = [0, 1].map((axis) => pasted[0].middle[axis] - originals[0].middle[axis]);
+  for (const [index, { middle }] of pasted.entries()) {
+    for (const axis of [0, 1]) {
+      expect(Math.abs(middle[axis] - originals[index].middle[axis] - shift[axis])).toBeLessThan(3);
+    }
+  }
+});
+
 test("Insert Page and a paste keep the tool that's on, and a screenshot copies after them", async ({ page }) => {
   await openAppExplained(page);
   await openFromHome(page, [TRACEMONKEY]);

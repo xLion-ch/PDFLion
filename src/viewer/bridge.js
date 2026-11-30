@@ -6694,8 +6694,86 @@
     container.addEventListener("contextmenu", (event) => openPageMenu(app, event));
     addLongPress(container, undefined, (down) => longPressOpensMenu(app, down));
     window.addEventListener("paste", (event) => pasteAtPlace(app, event), true);
+    // Before followEditorCopies(), which keeps what this adds.
+    followHighlightCopies(app);
     // The host's menu pastes through paste events, which have pdf.js's type.
     if (typeof window.pdflion.showPageMenu !== "function") followEditorCopies();
+  }
+
+  /**
+   * Has copies and cuts of the selection take its highlights along, which
+   * pdf.js leaves out of them (serialize() in src/display/editor/highlight.js
+   * answers null for copying), so that a selection of drawings, highlights,
+   * text boxes and images copies and pastes whole. The highlights are read
+   * before pdf.js's listeners, since a cut deletes them, and added to what
+   * pdf.js put on the clipboard after them, as data its paste deserializes.
+   *
+   * @param {any} app
+   */
+  function followHighlightCopies(app) {
+    /** @type {object[] | null} */
+    let highlights = null;
+    for (const type of ["copy", "cut"]) {
+      window.addEventListener(
+        type,
+        (event) => {
+          highlights = null;
+          const ui = uiManager(app);
+          if (!ui?.hasSelection || !isToolMode(app.pdfViewer?.annotationEditorMode)) return;
+          const selected = [...document.querySelectorAll(".highlightEditor.selectedEditor")]
+            .map((div) => ui.getEditor(div.id))
+            .filter((editor) => editor?.isSelected);
+          const copies = selected.map(highlightCopy).filter((copy) => copy !== null);
+          if (copies.length > 0) highlights = copies;
+        },
+        true,
+      );
+      window.addEventListener(type, (event) => {
+        const copies = highlights;
+        highlights = null;
+        const data = /** @type {ClipboardEvent} */ (event).clipboardData;
+        if (!copies || !data || !event.defaultPrevented) return;
+        /** @type {unknown} */
+        let editors = [];
+        try {
+          editors = JSON.parse(data.getData(EDITORS_TYPE) || "[]");
+        } catch {
+          // As if pdf.js had copied nothing.
+        }
+        const all = [...(Array.isArray(editors) ? editors : []), ...copies];
+        data.setData(EDITORS_TYPE, JSON.stringify(all));
+      });
+    }
+  }
+
+  /**
+   * @param {any} editor a highlight
+   * @returns {object | null} it as data the highlight's deserialize() takes,
+   *   as a copy: a free highlight's line, or a text highlight's boxes
+   */
+  function highlightCopy(editor) {
+    const outlines = editor._drawOutlines;
+    if (!outlines || editor.deleted || editor.isEmpty?.()) return null;
+    const rgba = colorValues(String(editor.color ?? ""));
+    const copy = {
+      annotationType: EDITOR_HIGHLIGHT,
+      pageIndex: editor.pageIndex,
+      rect: [...editor.getPDFRect()],
+      color: rgba ? rgba.slice(0, 3) : [255, 240, 102],
+      opacity: editor.opacity,
+    };
+    if (outlines.isFree) {
+      const [line] = outlines.serialize(editor.getPDFRect(), editor._drawRotation).points;
+      if (!line) return null;
+      return {
+        ...copy,
+        rotation: editor.rotation,
+        thickness: editor._drawingOptions?.thickness,
+        inkLists: [Array.from(line)],
+      };
+    }
+    const quadPoints = outlines.serializeQuadPoints(editor.pageTranslation, editor.pageDimensions);
+    return { ...copy, rotation: 0, quadPoints: Array.from(quadPoints) };
   }
 
   /**
@@ -7134,10 +7212,13 @@
   }
 
   /**
-   * Pastes the drawings, text boxes and images pdf.js copied, centred on a
-   * place: pdf.js's own paste puts them on the current page where they were,
-   * selected, so the place's page becomes the current one first, and they
-   * move from there. They're pasted in the select tool, to move them on.
+   * Pastes the drawings, highlights, text boxes and images pdf.js copied,
+   * centred together on a place: pdf.js's own paste puts them on the current
+   * page where they were, selected, so the place's page becomes the current
+   * one first, and they move from there. Highlights can't move once pasted
+   * (translateInPage() in src/display/editor/highlight.js does nothing), so
+   * they're pasted where they go. They're pasted in the select tool, to
+   * move them on.
    *
    * @param {any} app
    * @param {Place} place
@@ -7146,6 +7227,18 @@
   async function pasteEditorsAt(app, place, json) {
     const ui = uiManager(app);
     if (!ui || app.pdfViewer.annotationEditorMode === EDITOR_DISABLE) return;
+    /** @type {unknown} */
+    let copied;
+    try {
+      copied = JSON.parse(json);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(copied) || copied.length === 0) return;
+    const shift = shiftTo(copied, place.point, app.pdfViewer.getPageView(place.pageIndex)?.pdfPage?.view);
+    const data = copied.map((editor) =>
+      editor?.annotationType === EDITOR_HIGHLIGHT ? shiftedHighlight(editor, shift) : editor,
+    );
     const toolBefore = currentTool(app);
     if (areaTool !== "select") {
       const changed =
@@ -7157,15 +7250,73 @@
     }
     ui.onPageChanging({ pageNumber: place.pageIndex + 1 });
     const before = new Set(ui.getEditors(place.pageIndex));
+    const text = JSON.stringify(data);
     await ui.paste({
       preventDefault() {},
-      clipboardData: { items: [], getData: (/** @type {string} */ type) => (type === EDITORS_TYPE ? json : "") },
+      clipboardData: { items: [], getData: (/** @type {string} */ type) => (type === EDITORS_TYPE ? text : "") },
     });
+    // In the order they were copied, as pdf.js adds them.
     const pasted = [...ui.getEditors(place.pageIndex)].filter(
       (editor) => editor.isSelected && !before.has(editor),
     );
-    moveEditorsTo(pasted, place.point);
+    if (pasted.length !== data.length) {
+      logAction("Paste", `${pasted.length} of ${data.length} pasted`);
+    }
+    pasted.forEach((editor, index) => {
+      if (editor.editorType === "highlight") return;
+      // pdf.js may have moved a copy from where it was, so from where it is.
+      const rect = editor.getPDFRect?.();
+      const wanted = data[index]?.rect;
+      if (!rect || !Array.isArray(wanted)) return;
+      moveEditorBy(editor, [
+        (wanted[0] + wanted[2] - rect[0] - rect[2]) / 2 + shift[0],
+        (wanted[1] + wanted[3] - rect[1] - rect[3]) / 2 + shift[1],
+      ]);
+    });
     returnAfterPaste(toolBefore);
+  }
+
+  /**
+   * @param {any[]} copied what pdf.js copied, each with its rect
+   * @param {number[]} point in PDF coordinates
+   * @param {number[]} [page] the page's box, x1, y1, x2, y2
+   * @returns {number[]} how far to move them, in PDF coordinates, so that
+   *   the middle of the box around them is at the point, kept on the page
+   *   as far as it fits, so that they keep their places to each other
+   */
+  function shiftTo(copied, point, page) {
+    const boxes = copied
+      .map((editor) => editor?.rect)
+      .filter((rect) => Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite));
+    if (boxes.length === 0) return [0, 0];
+    const xs = boxes.flatMap(([x1, , x2]) => [x1, x2]);
+    const ys = boxes.flatMap(([, y1, , y2]) => [y1, y2]);
+    const [left, bottom, right, top] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    let dx = point[0] - (left + right) / 2;
+    let dy = point[1] - (bottom + top) / 2;
+    if (page) {
+      /** @param {number} d @param {number} low @param {number} high @param {number} min @param {number} max */
+      const keep = (d, low, high, min, max) =>
+        high - low > max - min ? d : Math.min(Math.max(d, min - low), max - high);
+      dx = keep(dx, left, right, Math.min(page[0], page[2]), Math.max(page[0], page[2]));
+      dy = keep(dy, bottom, top, Math.min(page[1], page[3]), Math.max(page[1], page[3]));
+    }
+    return [dx, dy];
+  }
+
+  /**
+   * @param {any} highlight as highlightCopy() makes it
+   * @param {number[]} shift in PDF coordinates
+   * @returns {any} it moved by the shift: its rect, and its line or boxes
+   */
+  function shiftedHighlight(highlight, [dx, dy]) {
+    /** @param {unknown} points x, y pairs @returns {number[]} */
+    const moved = (points) =>
+      Array.from(/** @type {ArrayLike<number>} */ (points ?? []), (value, i) => value + (i % 2 ? dy : dx));
+    const copy = { ...highlight, rect: moved(highlight.rect) };
+    if (highlight.quadPoints) copy.quadPoints = moved(highlight.quadPoints);
+    if (Array.isArray(highlight.inkLists)) copy.inkLists = highlight.inkLists.map(moved);
+    return copy;
   }
 
   /**
@@ -7180,26 +7331,19 @@
   }
 
   /**
-   * Moves editors together so that the middle of the box around them is at a
-   * point, without a step to undo of its own: undoing the paste removes them.
+   * Moves an editor by a shift, without a step to undo of its own: undoing
+   * the paste removes it.
    *
-   * @param {any[]} editors on one page
-   * @param {number[]} point in PDF coordinates
+   * @param {any} editor
+   * @param {number[]} shift in PDF coordinates
    */
-  function moveEditorsTo(editors, point) {
-    const boxes = editors.map((editor) => editor.getPDFRect?.()).filter(Boolean);
-    if (boxes.length === 0) return;
-    const xs = boxes.flatMap(([x1, , x2]) => [x1, x2]);
-    const ys = boxes.flatMap(([, y1, , y2]) => [y1, y2]);
-    const dx = point[0] - (Math.min(...xs) + Math.max(...xs)) / 2;
-    const dy = point[1] - (Math.min(...ys) + Math.max(...ys)) / 2;
-    for (const editor of editors) {
-      // translateInPage() takes a move down the page as positive, turned as
-      // the page shows.
-      const [x, y] = editor.pageTranslationToScreen(dx, -dy);
-      editor.translateInPage(x, y);
-      editor.translationDone();
-    }
+  function moveEditorBy(editor, [dx, dy]) {
+    if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return;
+    // translateInPage() takes a move down the page as positive, turned as
+    // the page shows.
+    const [x, y] = editor.pageTranslationToScreen(dx, -dy);
+    editor.translateInPage(x, y);
+    editor.translationDone();
   }
 
   /**
