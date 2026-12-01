@@ -196,6 +196,15 @@
    */
   const MODE_WAIT = 5000;
 
+  /**
+   * How long, in ms, a copy of the pages in view stays at most, while the
+   * document reopens behind it (freezeView()).
+   */
+  const FROZEN_VIEW_WAIT = 3000;
+
+  /** pdf.js's `RenderingStates.FINISHED` (web/renderable_view.js). */
+  const RENDERING_FINISHED = 3;
+
   /** Where the origin's storage keeps what pdf.js last copied of the editors. */
   const COPIED_EDITORS_KEY = "pdflion.copiedEditors";
 
@@ -3158,6 +3167,88 @@
   }
 
   /**
+   * Shows the pages in view as they are now, over the viewer, so that
+   * reopen() doesn't show them blank and drawn again: a copy of each, with
+   * its canvases drawn from the page's, and an open text box as typed, without
+   * its frame, handles and bar.
+   *
+   * @param {any} app
+   * @returns {() => Promise<void>} removes the copy once the pages it shows
+   *   have rendered again, or after FROZEN_VIEW_WAIT
+   */
+  function freezeView(app) {
+    const container = document.getElementById("viewerContainer");
+    const viewer = document.getElementById("viewer");
+    if (!container || !viewer) return async () => {};
+    const bounds = container.getBoundingClientRect();
+    const frozen = createElement("div", { id: "pdflionFrozenView", className: "pdfViewer", inert: true });
+    frozen.setAttribute("aria-hidden", "true");
+    // pdf.js sizes the pages and their layers by #viewer's --scale-factor.
+    for (const name of Array.from(viewer.style)) {
+      if (name.startsWith("--")) frozen.style.setProperty(name, viewer.style.getPropertyValue(name));
+    }
+    /** @type {number[]} */
+    const pages = [];
+    for (const page of viewer.querySelectorAll(".page[data-page-number]")) {
+      const rect = page.getBoundingClientRect();
+      const inView =
+        rect.bottom > bounds.top && rect.top < bounds.bottom && rect.right > bounds.left && rect.left < bounds.right;
+      if (!inView) continue;
+      pages.push(Number(/** @type {HTMLElement} */ (page).dataset.pageNumber));
+      const copy = /** @type {HTMLElement} */ (page.cloneNode(true));
+      const canvases = page.querySelectorAll("canvas");
+      copy.querySelectorAll("canvas").forEach((canvas, i) => {
+        try {
+          canvas.getContext("2d")?.drawImage(canvases[i], 0, 0);
+        } catch {
+          // A canvas pdf.js hasn't drawn yet stays blank.
+        }
+      });
+      // So that nothing finds the copy for the page.
+      copy.removeAttribute("data-page-number");
+      for (const element of copy.querySelectorAll("[id]")) element.removeAttribute("id");
+      for (const box of copy.querySelectorAll(".pdflionTextBox")) {
+        for (const child of Array.from(box.children)) {
+          if (!child.classList.contains("pdflionTextContent")) child.remove();
+        }
+        box.querySelector(".pdflionTextContent")?.removeAttribute("contenteditable");
+      }
+      setStyles(copy, {
+        position: "absolute",
+        margin: "0",
+        left: `${rect.left - bounds.left}px`,
+        top: `${rect.top - bounds.top}px`,
+      });
+      frozen.append(copy);
+    }
+    setStyles(frozen, {
+      left: `${bounds.left}px`,
+      top: `${bounds.top}px`,
+      width: `${bounds.width}px`,
+      height: `${bounds.height}px`,
+    });
+    container.append(frozen);
+    // A transformed ancestor would place it in its own box instead.
+    const placed = frozen.getBoundingClientRect();
+    if (placed.left !== bounds.left || placed.top !== bounds.top) {
+      setStyles(frozen, {
+        left: `${2 * bounds.left - placed.left}px`,
+        top: `${2 * bounds.top - placed.top}px`,
+      });
+    }
+    return async () => {
+      const until = performance.now() + FROZEN_VIEW_WAIT;
+      const rendered = () =>
+        pages.every((number) => app.pdfViewer.getPageView(number - 1)?.renderingState === RENDERING_FINISHED);
+      // Timers rather than frames, which a hidden page doesn't get.
+      while (!rendered() && performance.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      frozen.remove();
+    };
+  }
+
+  /**
    * @param {string} url `/doc/<token>/<name>`
    * @returns {string} the document's file name
    */
@@ -5599,35 +5690,43 @@
     const model = RichText.withoutCarets(readTextModel(box.content));
     const { x, top, width, background } = box;
     const minHeight = Math.min(box.minHeight, Math.max(box.content.offsetHeight, 0));
-    box.root.remove();
     textBoxEdited = false;
     const json = originalOf(model, x, top, width, box.minHeight, background);
     const empty = RichText.isEmpty(model);
     if (json === box.original || (empty && !box.replacing)) {
+      box.root.remove();
       box.cover?.remove();
       updateEdited(app);
       logAction("Text box", "closed, unchanged");
       return textSaved;
     }
+    // Saving reopens the document, whose pages pdf.js empties and draws
+    // again: they show as they are, the box as it was typed, until then.
+    const thaw = freezeView(app);
+    box.root.remove();
     const geometry = { x, top, width, minHeight: Math.max(minHeight, box.minHeight), background };
     textSaved = textSaved.then(async () => {
-      while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
-      const changed = await runPageChange(app, () =>
-        changeDocument(
-          app,
-          app.page,
-          (bytes) =>
-            updateDocument(bytes, (document, lib) =>
-              writeTextBox(document, lib, box.pageIndex, box, empty ? null : model, geometry),
-            ),
-          { bookmark: app.pdfViewer._location?.pdfOpenParams?.replace(/^#/, "") },
-        ),
-      );
-      logAction("Text box", changed ? (empty ? "removed" : "saved") : "not saved");
-      // Kept till now, so that the saved box doesn't show where it was
-      // while the document changes.
-      box.cover?.remove();
-      updateEdited(app);
+      try {
+        while (busy) await new Promise((resolve) => setTimeout(resolve, 50));
+        const changed = await runPageChange(app, () =>
+          changeDocument(
+            app,
+            app.page,
+            (bytes) =>
+              updateDocument(bytes, (document, lib) =>
+                writeTextBox(document, lib, box.pageIndex, box, empty ? null : model, geometry),
+              ),
+            { bookmark: app.pdfViewer._location?.pdfOpenParams?.replace(/^#/, "") },
+          ),
+        );
+        logAction("Text box", changed ? (empty ? "removed" : "saved") : "not saved");
+      } finally {
+        // Kept till now, so that the saved box doesn't show where it was
+        // while the document changes.
+        box.cover?.remove();
+        updateEdited(app);
+        void thaw();
+      }
     });
     return textSaved;
   }

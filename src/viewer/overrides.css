@@ -2030,6 +2030,23 @@ dialog .buttonRow {
 }
 
 /*
+ * The pages in view as they were, over the viewer while a closed box saves
+ * and the document reopens (bridge.js's freezeView()). Fixed, so that it
+ * stays put as pdf.js empties #viewer, above the open box's 100002.
+ */
+#pdflionFrozenView {
+  position: fixed;
+  z-index: 100003;
+  overflow: hidden;
+  pointer-events: none;
+  background-color: var(--body-bg-color);
+
+  & .pdflionTextBox {
+    outline: none;
+  }
+}
+
+/*
  * While a box is open, its page's editing layer stacks above Pencil's
  * drawings, which otherwise cover the box's handles and bar.
  */

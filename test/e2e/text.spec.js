@@ -25,9 +25,25 @@ test("Save saves the open text box into the file, as an annotation of rich text"
   // Typed text that's not in the file yet counts as an unsaved change.
   await expect.poll(() => isEdited(app, page)).toBe(true);
 
+  // Saving reopens the document, behind a copy of the pages as they were,
+  // with the box as typed, which goes once the pages have rendered again.
+  const frozenText = page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        new MutationObserver((_, observer) => {
+          const frozen = document.getElementById("pdflionFrozenView");
+          if (!frozen) return;
+          observer.disconnect();
+          resolve(frozen.querySelector(".pdflionTextContent")?.textContent);
+        }).observe(document.getElementById("viewerContainer"), { childList: true });
+      }),
+  );
   await clickMenu(app, page, "save");
+  expect(await frozenText).toBe("Hello ​there");
   await expect.poll(() => isEdited(app, page)).toBe(false);
   await expect(page.locator(".pdflionTextBox")).toHaveCount(0);
+  await expect(page.locator("#pdflionFrozenView")).toHaveCount(0);
+  await expect(page.locator('.page[data-page-number="1"]')).toHaveCount(1);
   // The file as saved, which pdf.js reads, as it shows it, not as one of
   // its own text boxes.
   const bytes = [...(await fs.readFile(file))];
