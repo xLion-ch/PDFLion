@@ -131,10 +131,7 @@ test("a drawing saves by itself, and the first save says what that means", async
   await expect(home.locator(".card .mark.status")).toHaveText("Not in Files");
 });
 
-test("after the explanation, each document's first save says so once a session", async ({
-  page,
-  dir,
-}) => {
+test("after the explanation, saves say nothing", async ({ page, dir }) => {
   const other = path.join(dir, "Other.pdf");
   await writeLabelled(other, 1);
   await openApp(page);
@@ -149,23 +146,13 @@ test("after the explanation, each document's first save says so once a session",
   await pickFiles(page, first.locator("#pdflionSecondaryOpen"), [other]);
   const second = await documentFrame(page, "Other.pdf");
   await drawStroke(page, second);
-  const snackbar = page.locator(".snackbar");
-  await expect(snackbar.locator(".text")).toHaveText(
-    "Saved in PDFLion. The file in Files hasn’t changed.",
-    { timeout: 10_000 },
-  );
-  await expect(snackbar.locator(".action")).toHaveText("Share…");
-  await snackbar.evaluate((element) => element.setAttribute("data-seen", ""));
-
-  // Its next save says nothing.
-  await drawStroke(page, second, 0.6);
-  await expect.poll(async () => (await readLibrary(page))[0].revision, { timeout: 10_000 }).toBe(2);
-  await expect(page.locator(".snackbar:not([data-seen])")).toHaveCount(0);
+  await expect
+    .poll(async () => (await readLibrary(page)).find((record) => record.name === "Other.pdf")?.revision, {
+      timeout: 10_000,
+    })
+    .toBe(1);
+  await expect(page.locator(".snackbar")).toHaveCount(0);
   await expect(page.locator("dialog")).toHaveCount(0);
-
-  // Its close button dismisses it.
-  await snackbar.getByRole("button", { name: "Dismiss" }).click();
-  await expect(snackbar).toHaveCount(0);
 });
 
 /**

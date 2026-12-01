@@ -125,8 +125,6 @@
     // The web app's copies
     onlyInPdflion: "Only in PDFLion",
     notInFiles: "Not in Files",
-    savedMade: "Saved in PDFLion. To keep it in Files too, share it.",
-    savedNotMade: "Saved in PDFLion. The file in Files hasn’t changed.",
     explainMade: "“{name}” is saved in PDFLion.",
     explainMadeDetail:
       "PDFLion keeps your documents and saves your changes as you make them. To have a copy in Files too, share the document and choose Save to Files.",
@@ -484,8 +482,6 @@
 
     onlyInPdflion: "Nur in PDFLion",
     notInFiles: "Nicht in „Dateien“",
-    savedMade: "In PDFLion gespeichert. Teilen Sie es, um es auch in „Dateien“ zu behalten.",
-    savedNotMade: "In PDFLion gespeichert. Die Datei in „Dateien“ ist unverändert.",
     explainMade: "„{name}“ ist in PDFLion gespeichert.",
     explainMadeDetail:
       "PDFLion behält Ihre Dokumente und speichert Ihre Änderungen, während Sie sie machen. Für eine Kopie auch in „Dateien“ teilen Sie das Dokument und wählen „In Dateien sichern“.",
@@ -840,8 +836,6 @@
 
     onlyInPdflion: "Seulement dans PDFLion",
     notInFiles: `Pas dans «${s}Fichiers${s}»`,
-    savedMade: `Enregistré dans PDFLion. Pour le garder aussi dans «${s}Fichiers${s}», partagez-le.`,
-    savedNotMade: `Enregistré dans PDFLion. Le fichier dans «${s}Fichiers${s}» n’a pas changé.`,
     explainMade: `«${s}{name}${s}» est enregistré dans PDFLion.`,
     explainMadeDetail: `PDFLion garde vos documents et enregistre vos modifications au fur et à mesure. Pour en avoir aussi une copie dans «${s}Fichiers${s}», partagez le document et choisissez «${s}Enregistrer dans Fichiers${s}».`,
     explainNotMade: `Vos modifications de «${s}{name}${s}» sont enregistrées dans PDFLion.`,
@@ -1193,8 +1187,6 @@
 
     onlyInPdflion: "Solo in PDFLion",
     notInFiles: "Non in «File»",
-    savedMade: "Salvato in PDFLion. Per tenerlo anche in «File», condividilo.",
-    savedNotMade: "Salvato in PDFLion. Il file in «File» non è cambiato.",
     explainMade: "«{name}» è salvato in PDFLion.",
     explainMadeDetail:
       "PDFLion conserva i tuoi documenti e salva le modifiche mentre le fai. Per averne una copia anche in «File», condividi il documento e scegli «Salva su File».",

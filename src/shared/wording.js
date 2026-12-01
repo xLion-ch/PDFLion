@@ -441,16 +441,6 @@ export function notInFilesLabel(made) {
 }
 
 /**
- * The snackbar after a document's first save in a session, with Share….
- *
- * @param {boolean} made whether PDFLion made the document
- * @returns {string}
- */
-export function savedNotInFiles(made) {
-  return made ? t("savedMade") : t("savedNotMade");
-}
-
-/**
  * The first time ever a document is saved, what that means, with OK and
  * Share….
  *

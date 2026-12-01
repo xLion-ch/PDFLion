@@ -27,7 +27,6 @@ import {
   renamePrompt,
   saveError,
   savePrompt,
-  savedNotInFiles,
   savedNow,
   settingsExportError,
   settingsFileError,
@@ -186,9 +185,7 @@ describe("wording the web app's copies", () => {
     assert.equal(notInFilesLabel(true), "Only in PDFLion");
   });
 
-  it("says once that a save went into PDFLion, and the first time what that means", () => {
-    assert.equal(savedNotInFiles(false), "Saved in PDFLion. The file in Files hasn’t changed.");
-    assert.equal(savedNotInFiles(true), "Saved in PDFLion. To keep it in Files too, share it.");
+  it("says the first time what saving in PDFLion means", () => {
     assert.equal(notInFilesExplanation("a.pdf", false).message, "Your changes to “a.pdf” are saved in PDFLion.");
     assert.match(notInFilesExplanation("a.pdf", false).detail ?? "", /The file in Files stays as it was/);
     assert.equal(notInFilesExplanation("a.pdf", true).message, "“a.pdf” is saved in PDFLion.");
