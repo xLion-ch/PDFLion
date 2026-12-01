@@ -708,6 +708,19 @@ test("the pen draws after fingers pinched, whose pointers Safari may cancel", as
     const before = await scale();
     await pinch(round % 2 === 0, round < 2 ? "pointerup" : "pointercancel");
     await expect.poll(scale).not.toBe(before);
+    // Once pdf.js has drawn the page at the new zoom, during which its
+    // loading icon would take the pen's press, and the pages have settled
+    // back from where the pinch held them.
+    await frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await frame.waitForFunction(() => {
+      const { container } = PDFViewerApplication.pdfViewer;
+      const { div } = PDFViewerApplication.pdfViewer.getPageView(0);
+      return (
+        !div.classList.contains("loading") &&
+        div.querySelector(".annotationEditorLayer.inkEditing") &&
+        container.getAnimations().length === 0
+      );
+    });
     await penStroke(0.3 + round * 0.1, 3 + round);
     await expect.poll(async () => (await types(frame)).length).toBe(round + 2);
   }
