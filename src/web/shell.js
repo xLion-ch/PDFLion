@@ -58,7 +58,6 @@ import {
   renamePrompt,
   restartUnsavedPrompt,
   saveError,
-  savedNotInFiles,
   savedNow,
   shareError,
   shareReady,
@@ -165,9 +164,6 @@ let library;
 
 /** @type {ToolSettings} */
 let toolSettings;
-
-/** Documents the user heard this session were saved but aren't in Files. */
-const toldNotInFiles = new Set();
 
 /** Whether the user ever heard what saving in PDFLion means. */
 let explained = false;
@@ -1027,8 +1023,8 @@ async function saveDocument(tab, bytes) {
 }
 
 /**
- * After a save, says once a session that the document isn't in Files, and
- * the first time ever what that means.
+ * After a save, says what saving in PDFLion means, the first time ever a
+ * document that isn't in Files is saved.
  *
  * @param {Tab} tab
  * @param {DocumentRecord} record as saved
@@ -1036,15 +1032,10 @@ async function saveDocument(tab, bytes) {
 function afterSaving(tab, record) {
   sendSaveStatus(tab, record);
   updateHomes();
-  if (!isNotInFiles(record) || toldNotInFiles.has(record.id)) return;
-  toldNotInFiles.add(record.id);
+  if (explained || !isNotInFiles(record)) return;
+  explained = true;
   const made = record.source === "new";
   const share = () => shareDocument(record.id, null);
-  if (explained) {
-    dialogs.snackbar(savedNotInFiles(made), { action: SHARE, onAction: share });
-    return;
-  }
-  explained = true;
   library.setSetting("notInFilesExplained", true);
   dialogs
     .showDialog(notInFilesExplanation(record.name, made), {
