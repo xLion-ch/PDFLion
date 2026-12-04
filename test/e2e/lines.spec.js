@@ -195,12 +195,28 @@ test("moving on after a shape's hold scales it, until the lift", async ({ pdflio
 test("a curve, a quick stroke and a short one stay as drawn", async ({ pdflion }) => {
   const file = path.join(await tempDir(), "pages.pdf");
   await writeLabelled(file, 1);
-  const { page } = await pdflion([file]);
+  const { app, page } = await pdflion([file]);
   await draw(page, [[100, 500], [150, 560], [200, 580], [250, 560], [300, 500]], { hold: HOLD });
   await draw(page, [[100, 650], [300, 650]]);
   // On the left, clear of Pencil's option box, wherever the toolbar puts it.
   await draw(page, [[120, 610], [125, 610]], { hold: HOLD });
-  await expect.poll(async () => (await editors(page)).length).toBe(3);
+  try {
+    await expect.poll(async () => (await editors(page)).length).toBe(3);
+  } catch (error) {
+    // TEMPORARY: what Linux's CI drew, and the document's action log.
+    console.log("Editors:", JSON.stringify(await editors(page)));
+    await app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async (...args) => {
+        const options = args.at(-1);
+        /** @type {any} */ (globalThis).actionLog = options.detail;
+        return { response: options.cancelId, checkboxChecked: false };
+      };
+    });
+    await clickMenu(app, page, "actionLog");
+    await expect.poll(() => app.evaluate(() => /** @type {any} */ (globalThis).actionLog ?? null)).not.toBeNull();
+    console.log(await app.evaluate(() => /** @type {any} */ (globalThis).actionLog));
+    throw error;
+  }
   for (const { points } of await editors(page)) expect(points[0].length).toBeGreaterThan(4);
   await expect.poll(() => endsShown(page)).toBe(false);
 });
