@@ -430,6 +430,94 @@
   mask-image: url(/pdflion/icons/info.svg);
 }
 
+/* Text recognition's item in the ⋮ menu: PDFLion's own icon, a T in a scanner's frame. */
+#pdflionSecondaryRecognizeText::before {
+  mask-image: url(/pdflion/icons/text_recognition.svg);
+}
+
+/*
+ * Its languages show below it, set in, as Insert Page's backgrounds do, with
+ * a check by the last one chosen.
+ */
+#pdflionSecondaryRecognizeText::after {
+  content: "";
+  width: 20px;
+  height: 20px;
+  margin-inline-start: auto;
+  mask: url(/pdflion/icons/keyboard_arrow_down.svg) center / contain no-repeat;
+  background-color: var(--toolbar-icon-bg-color);
+}
+
+#pdflionSecondaryRecognizeText[aria-expanded="true"]::after {
+  mask-image: url(/pdflion/icons/keyboard_arrow_up.svg);
+}
+
+#pdflionSecondaryOcrLanguages > .toolbarButton.labeled {
+  padding-inline-start: 32px;
+
+  &::before {
+    mask-image: url(/pdflion/icons/check.svg);
+    visibility: hidden;
+  }
+
+  &.toggled {
+    background-color: transparent;
+  }
+
+  &.toggled::before {
+    visibility: visible;
+  }
+}
+
+/*
+ * Text recognition's progress (bridge.js's recognizeText()), as Material's
+ * snackbar at the bottom of the viewer: what it's doing, a bar, and Cancel.
+ */
+#pdflionRecognition {
+  position: fixed;
+  z-index: 100004;
+  inset-inline: 0;
+  bottom: 16px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 16px;
+  border-radius: var(--md-shape-extra-small);
+  background-color: var(--doorhanger-bg-color);
+  color: var(--main-color);
+  box-shadow: var(--md-sys-elevation-3);
+  font: menu;
+  font-size: 14px;
+  touch-action: manipulation;
+  user-select: none;
+
+  & > progress {
+    width: 120px;
+    flex: none;
+    accent-color: var(--md-sys-color-primary);
+  }
+
+  & > button {
+    flex: none;
+    min-height: 40px;
+    padding-inline: 12px;
+    border: none;
+    border-radius: var(--md-shape-full);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  & > button:hover {
+    background-color: color-mix(in srgb, currentColor var(--md-hover), transparent);
+  }
+}
+
 /*
  * The status, such as "Not in Files", as Material's assist chip: its icon and
  * its label, which goes from pdf.js's medium view on.
@@ -1940,7 +2028,7 @@ dialog .buttonRow {
 
 /* PDFLion's own menu and rectangle, in high contrast. */
 @media (forced-colors: active) {
-  #pdflionPageMenu {
+  :is(#pdflionPageMenu, #pdflionRecognition) {
     border: 1px solid CanvasText;
   }
 

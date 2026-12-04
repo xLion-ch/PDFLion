@@ -18,7 +18,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, Menu, shell } from "electron";
 import { creditsText } from "../shared/credits.js";
-import { t } from "../shared/i18n.js";
+import { locale, t } from "../shared/i18n.js";
+import { ocrLanguageNames } from "../shared/ocr.js";
 import { showActionLog } from "./actionlog.js";
 import { runCommand } from "./ipc.js";
 import { aboutIconPath, pdfjsVersionPath } from "./paths.js";
@@ -226,6 +227,16 @@ function template() {
         },
         // Turns the eraser on and off, as its button does.
         commandItem(t("menuEraser"), "eraser", "Shift+CmdOrCtrl+E"),
+        // Adds the text of scanned pages, which Find and selecting then reach,
+        // read in the user's languages and English, or in the one chosen.
+        {
+          label: t("menuRecognizeText"),
+          submenu: [
+            commandItem(t("menuOcrAutomatic"), "recognizeText"),
+            { type: "separator" },
+            ...ocrLanguageNames(locale()).map(({ name, command }) => commandItem(name, command)),
+          ],
+        },
         ...onMac(
           { type: "separator" },
           {

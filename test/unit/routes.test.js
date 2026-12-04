@@ -11,6 +11,7 @@ import {
   resolveInside,
   resolveUrl,
   TABS_URL,
+  ocrName,
   thumbnailId,
   thumbnailUrl,
   viewerUrl,
@@ -125,6 +126,23 @@ describe("docToken", () => {
     assert.equal(docToken(`pdflion://evil/doc/${token}/x.pdf`), null);
     assert.equal(docToken(`https://app/doc/${token}/x.pdf`), null);
     assert.equal(docToken("not a url"), null);
+  });
+});
+
+describe("ocrName", () => {
+  const files = { "worker.min.js": "/x/worker.min.js", "deu.traineddata.gz": "/x/deu.gz" };
+
+  it("names the files it's given", () => {
+    assert.equal(ocrName("pdflion://app/ocr/worker.min.js", files), "worker.min.js");
+    assert.equal(ocrName("pdflion://app/ocr/deu.traineddata.gz?x=1", files), "deu.traineddata.gz");
+  });
+
+  it("answers null for any other file or path", () => {
+    assert.equal(ocrName("pdflion://app/ocr/eng.traineddata.gz", files), null);
+    assert.equal(ocrName("pdflion://app/ocr/hasOwnProperty", files), null);
+    assert.equal(ocrName("pdflion://app/ocr/sub/worker.min.js", files), null);
+    assert.equal(ocrName("pdflion://app/lib/worker.min.js", files), null);
+    assert.equal(ocrName("pdflion://other/ocr/worker.min.js", files), null);
   });
 });
 

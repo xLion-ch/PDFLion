@@ -18,6 +18,15 @@ files:
   - "!node_modules/@cantoo/pdf-lib/{cjs,es,src,ts3.4}/**"
   - "!node_modules/@cantoo/pdf-lib/dist/!(pdf-lib.min.js)"
   - "!node_modules/{culori,fflate,tslib,node-html-better-parser,html-entities}/**"
+  # Of Tesseract.js, its core and its models, only what src/shared/ocr.js
+  # lists, which the viewer loads from /ocr/, and their licences. The rest is
+  # 50 MB of other builds and Node's dependencies, which the browser builds
+  # bundle or never need.
+  - "!node_modules/tesseract.js/!(dist|LICENSE.md|package.json){,/**}"
+  - "!node_modules/tesseract.js/dist/!(tesseract.min.js|worker.min.js)"
+  - "!node_modules/tesseract.js-core/!(tesseract-core-simd-lstm.wasm.js|LICENSE|package.json)"
+  - "!node_modules/@tesseract.js-data/*/!(4.0.0_best_int|package.json){,/**}"
+  - "!node_modules/{bmp-js,idb-keyval,is-url,node-fetch,whatwg-url,tr46,webidl-conversions,opencollective-postinstall,regenerator-runtime,wasm-feature-detect,zlibjs}/**"
 extraResources:
   - from: vendor/pdf.js/build/generic
     to: pdfjs

@@ -2,9 +2,10 @@
  * The `pdflion://` scheme. Windows load everything from `pdflion://app/`: the
  * pdf.js generic viewer at `/viewer/`, `src/viewer/` at `/pdflion/`, the tab
  * strip at `/tabs/`, the home screen at `/home/`, @cantoo/pdf-lib's browser
- * build at `/lib/`, opened documents at `/doc/<token>/<name>`, whole or in
- * byte ranges, from their files or, for untitled documents, from memory, and
- * recent documents' thumbnails at `/thumb/<id>.png`.
+ * build at `/lib/`, text recognition's files at `/ocr/`, opened documents at
+ * `/doc/<token>/<name>`, whole or in byte ranges, from their files or, for
+ * untitled documents, from memory, and recent documents' thumbnails at
+ * `/thumb/<id>.png`.
  * One origin for all of it keeps the viewer's same-origin `file=` check happy.
  */
 import fs from "node:fs/promises";
@@ -15,8 +16,8 @@ import { net, protocol } from "electron";
 import { PAGE_CSP, VIEWER_CSP } from "../shared/csp.js";
 import { answerRange } from "../shared/ranges.js";
 import * as documents from "./documents.js";
-import { homeRoot, pdfLibRoot, pdflionRoot, sharedRoot, tabsRoot, viewerRoot } from "./paths.js";
-import { SCHEME, docToken, resolveUrl, thumbnailId } from "./routes.js";
+import { homeRoot, ocrFiles, pdfLibRoot, pdflionRoot, sharedRoot, tabsRoot, viewerRoot } from "./paths.js";
+import { SCHEME, docToken, ocrName, resolveUrl, thumbnailId } from "./routes.js";
 import { thumbnailFile } from "./thumbnails.js";
 
 /** Read size for documents. Larger than Node's 64 KiB, for fewer, bigger chunks to the viewer. */
@@ -61,6 +62,8 @@ const CONTENT_TYPES = {
   ".bcmap": "application/octet-stream",
   ".pfb": "application/octet-stream",
   ".icc": "application/octet-stream",
+  // Text recognition's models, which Tesseract.js unzips itself.
+  ".gz": "application/octet-stream",
 };
 
 /** Must run before the app is ready. */
@@ -94,7 +97,8 @@ async function serve(request) {
   const thumbnail = thumbnailId(request.url);
   if (thumbnail) return serveThumbnail(thumbnail);
 
-  const file = resolveUrl(request.url, mounts);
+  const ocr = ocrName(request.url, ocrFiles);
+  const file = ocr ? ocrFiles[ocr] : resolveUrl(request.url, mounts);
   if (!file) return notFound();
   if (file === viewerHtml) return serveViewerHtml();
   if (file === tabsHtml) return serveFile(file, { "Content-Security-Policy": PAGE_CSP });

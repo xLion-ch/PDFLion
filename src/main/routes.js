@@ -109,6 +109,18 @@ export function docToken(url) {
 }
 
 /**
+ * Returns the name of a `/ocr/<name>` URL, if `files` has it, or null.
+ *
+ * @param {string} url
+ * @param {Readonly<Record<string, string>>} files text recognition's, by name
+ * @returns {string | null}
+ */
+export function ocrName(url, files) {
+  const name = /^\/ocr\/([^/]+)$/.exec(appPathname(url) ?? "")?.[1];
+  return name && Object.hasOwn(files, name) ? name : null;
+}
+
+/**
  * Returns the file a URL names, or null if it names no mount or escapes the
  * mount's root. URL parsing has already collapsed `..` and `%2e%2e` segments.
  *

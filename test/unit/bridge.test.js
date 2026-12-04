@@ -11,6 +11,7 @@ const GEOMETRY = fs.readFileSync(path.join(SRC, "viewer", "geometry.js"), "utf8"
 const BACKGROUNDS = fs.readFileSync(path.join(SRC, "viewer", "backgrounds.js"), "utf8");
 const RICH_TEXT = fs.readFileSync(path.join(SRC, "viewer", "richtext.js"), "utf8");
 const TEXTS = fs.readFileSync(path.join(SRC, "shared", "texts.js"), "utf8");
+const TEXT_LAYER = fs.readFileSync(path.join(SRC, "viewer", "textlayer.js"), "utf8");
 
 /** Lets pending promises and stream reads settle. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -320,6 +321,10 @@ function loadBridge({
     removeAttribute(name) {
       delete this.attributes[name];
     }
+    /** @param {string} name */
+    getAttribute(name) {
+      return this.attributes[name] ?? null;
+    }
     /**
      * @param {string} type
      * @param {Function} listener
@@ -364,6 +369,12 @@ function loadBridge({
     querySelector(selector) {
       if (selector !== ":scope > .toolbarButton") return null;
       return this.children.find((child) => /\btoolbarButton\b/.test(child.className ?? "")) ?? null;
+    }
+    /** Takes it out of its parent, or the list it's in. */
+    remove() {
+      const list = this.parentElement?.children ?? this.siblings();
+      if (list.includes(this)) list.splice(list.indexOf(this), 1);
+      this.parentElement = null;
     }
     /** A canvas's context, which page.render() draws on. */
     getContext() {
@@ -454,6 +465,7 @@ function loadBridge({
     /** @param {Element[]} children */
     append(...children) {
       outerContainer.children.push(...children);
+      for (const child of children) if (child instanceof Element) child.parentElement = /** @type {any} */ (outerContainer);
     },
   };
   const viewerContainer = Object.assign(new Element("div"), { id: "viewerContainer" });
@@ -621,12 +633,22 @@ function loadBridge({
     /** @param {string} tagName */
     createElement: (tagName) => new Element(tagName),
     head: {
-      /** Loads a script: @cantoo/pdf-lib's, as protocol.js would serve it. */
+      /**
+       * Loads a script, as protocol.js would serve it: @cantoo/pdf-lib's,
+       * textlayer.js, or Tesseract.js's.
+       */
       append(script) {
         calls.push(["script", script.src]);
         setImmediate(() => {
-          if (new URL(script.src).pathname.endsWith("/lib/pdf-lib.min.js")) {
+          const { pathname } = new URL(script.src);
+          if (pathname.endsWith("/lib/pdf-lib.min.js")) {
             page.PDFLib = pdfLib;
+            script.onload();
+          } else if (pathname.endsWith("/pdflion/textlayer.js")) {
+            vm.runInContext(TEXT_LAYER, page, { filename: "textlayer.js" });
+            script.onload();
+          } else if (pathname.endsWith("/ocr/tesseract.min.js") && tesseract.available) {
+            page.Tesseract = tesseract;
             script.onload();
           } else {
             script.onerror();
@@ -647,6 +669,7 @@ function loadBridge({
     rotations: /** @type {number[]} */ ([]),
     /** @param {number} angle */
     degrees: (angle) => ({ type: "degrees", angle }),
+    StandardFonts: { Helvetica: "Helvetica" },
     PDFDocument: {
       async load(bytes, options) {
         // Copies, since the bridge's arrays and objects come from another realm.
@@ -667,8 +690,27 @@ function loadBridge({
             flateStream: (/** @type {string} */ contents) => ({ flate: contents }),
             register: (/** @type {any} */ stream) => stream,
           },
+          /**
+           * Helvetica, whose characters are ASCII's here, half an em wide,
+           * and which encodes text as itself, in angle brackets.
+           * @param {string} name
+           */
+          embedFont: async (name) => ({
+            ref: `${name}Ref`,
+            getCharacterSet: () => Array.from({ length: 95 }, (_, i) => 32 + i),
+            encodeText: (/** @type {string} */ text) => ({ toString: () => `<${text}>` }),
+            widthOfTextAtSize: (/** @type {string} */ text, /** @type {number} */ size) =>
+              text.length * 0.5 * size,
+          }),
           /** @param {number} index */
           getPage: (index) => ({
+            node: {
+              newFontDictionary: (/** @type {string} */ tag, /** @type {any} */ ref) => {
+                calls.push(["PDFLib.newFontDictionary", index, tag, ref]);
+                return { asString: () => `/${tag}-1` };
+              },
+              addContentStream: (/** @type {any} */ ref) => calls.push(["PDFLib.addContentStream", index, ref]),
+            },
             getRotation: () => pdfLib.degrees(pdfLib.rotations[index] ?? 0),
             setRotation: (/** @type {{ type: string, angle: number }} */ rotation) =>
               calls.push(["PDFLib.setRotation", index, { ...rotation }]),
@@ -676,6 +718,38 @@ function loadBridge({
           save: async () => new Uint8Array([...bytes, 0xff]),
         };
       },
+    },
+  };
+
+  /**
+   * A stand-in for Tesseract.js, whose worker recognises the next of
+   * `results` on each page: Tesseract's `blocks`.
+   */
+  const tesseract = {
+    /** Whether /ocr/ serves it. */
+    available: true,
+    /** @type {any[][]} the blocks found on each page recognised, in turn */
+    results: [],
+    /** @type {Promise<void> | null} what recognising a page waits for, if anything */
+    hold: null,
+    OEM: { LSTM_ONLY: 1 },
+    /**
+     * @param {string} languages
+     * @param {number} oem
+     * @param {any} options
+     */
+    async createWorker(languages, oem, options) {
+      const { logger, ...rest } = options;
+      calls.push(["Tesseract.createWorker", languages, oem, { ...rest }]);
+      return {
+        async recognize(/** @type {any} */ image, /** @type {any} */ _options, /** @type {any} */ output) {
+          calls.push(["Tesseract.recognize", image.width, image.height, { ...output }]);
+          logger({ status: "recognizing text", progress: 0.5 });
+          await tesseract.hold;
+          return { data: { blocks: tesseract.results.shift() ?? [] } };
+        },
+        terminate: async () => calls.push(["Tesseract.terminate"]),
+      };
     },
   };
 
@@ -748,6 +822,8 @@ function loadBridge({
    * @property {number} [numPages]
    * @property {Partial<typeof NOTHING_HELD>} [holds] what pdf.js answers about
    *   what the document holds, for what NOTHING_HELD doesn't
+   * @property {string[]} [pageTexts] the text of each page, as shown, which
+   *   getTextContent() gives: none for a page without
    */
 
   /**
@@ -761,6 +837,7 @@ function loadBridge({
     data = [9],
     numPages = 1,
     holds = {},
+    pageTexts = [],
   }) => {
     const entries = formData ? [["4R", { value: "Ada" }]] : [];
     const held = { ...NOTHING_HELD, ...holds };
@@ -799,8 +876,14 @@ function loadBridge({
       getMarkInfo: async () => held.markInfo,
       getPageLabels: async () => held.pageLabels,
       // A US Letter page, which records what renders it.
-      getPage: async () => ({
-        getViewport: ({ scale }) => ({ width: 612 * scale, height: 792 * scale }),
+      getPage: async (/** @type {number} */ number) => ({
+        getViewport: ({ scale }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          /** From the image's pixels, y down, to the page's points, y up. */
+          convertToPdfPoint: (/** @type {number} */ x, /** @type {number} */ y) => [x / scale, 792 - y / scale],
+        }),
+        getTextContent: async () => ({ items: pageTexts[number - 1] ? [{ str: pageTexts[number - 1] }] : [] }),
         render: (/** @type {any} */ params) => {
           const { viewport, annotationMode, background } = params;
           calls.push(["render", viewport.width, annotationMode, background]);
@@ -1050,6 +1133,7 @@ function loadBridge({
     toolbarRight,
     undoBar,
     pdfLib,
+    tesseract,
     /** The toolbar's elements, in order. */
     get toolbar() {
       return document.toolbar;
@@ -2323,6 +2407,222 @@ describe("bridge.js page overview", () => {
       named(bridge.calls, "PDFLib.insertPage").map(([, index]) => index),
       [2, 2],
     );
+  });
+});
+
+describe("bridge.js text recognition", () => {
+  /**
+   * @param {string} text
+   * @param {number[]} box x0, y0, x1, y1 in the image's pixels
+   * @param {number} [confidence]
+   */
+  const word = (text, [x0, y0, x1, y1], confidence = 90) => ({ text, confidence, bbox: { x0, y0, x1, y1 } });
+
+  /**
+   * @param {any[]} words
+   * @returns {any[]} Tesseract's blocks of one line of them
+   */
+  const lineOf = (words) => {
+    const x0 = Math.min(...words.map((w) => w.bbox.x0));
+    const x1 = Math.max(...words.map((w) => w.bbox.x1));
+    const y0 = Math.min(...words.map((w) => w.bbox.y0));
+    const y1 = Math.max(...words.map((w) => w.bbox.y1));
+    const bbox = { x0, y0, x1, y1 };
+    return [{ paragraphs: [{ lines: [{ words, bbox, baseline: { x0, y0: y1 - 10, x1, y1: y1 - 10 } }] }] }];
+  };
+
+  it("recognises the pages without text, and adds theirs as invisible text in an increment", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ numPages: 3, pageTexts: ["Typed", "", "  "] });
+    bridge.tesseract.results = [
+      lineOf([word("Hello", [100, 100, 300, 150]), word("Welt", [340, 100, 500, 150])]),
+      lineOf([word("~", [100, 100, 120, 150], 10)]),
+    ];
+    assert.equal(await bridge.run("recognizeText"), true);
+    // Its own copies of Tesseract.js's files, in the user's language.
+    assert.deepEqual(named(bridge.calls, "Tesseract.createWorker"), [
+      [
+        "Tesseract.createWorker",
+        "eng",
+        1,
+        {
+          workerPath: "https://app.test/ocr/worker.min.js",
+          corePath: "https://app.test/ocr/tesseract-core-simd-lstm.wasm.js",
+          langPath: "https://app.test/ocr/",
+          workerBlobURL: false,
+          cacheMethod: "none",
+          gzip: true,
+        },
+      ],
+    ]);
+    // Pages 2 and 3, at 300 dpi.
+    assert.deepEqual(named(bridge.calls, "Tesseract.recognize"), [
+      ["Tesseract.recognize", 2550, 3300, { text: false, blocks: true }],
+      ["Tesseract.recognize", 2550, 3300, { text: false, blocks: true }],
+    ]);
+    assert.deepEqual(
+      named(bridge.calls, "render").map(([, width, annotationMode, background]) => [width, annotationMode, background]),
+      [
+        [2550, 0, "white"],
+        [2550, 0, "white"],
+      ],
+    );
+    assert.deepEqual(named(bridge.calls, "Tesseract.terminate"), [["Tesseract.terminate"]]);
+    // Page 3's word was too unsure to keep, so only page 2 gets text.
+    assert.deepEqual(named(bridge.calls, "PDFLib.newFontDictionary"), [
+      ["PDFLib.newFontDictionary", 1, "PLOCR", "HelveticaRef"],
+    ]);
+    const [[, index, { flate }]] = named(bridge.calls, "PDFLib.addContentStream");
+    assert.equal(index, 1);
+    assert.match(flate, /^q\nBT\n3 Tr\n\/PLOCR-1 1 Tf\n/);
+    assert.match(flate, /Tm <Hello > Tj\n.* Tm <Welt> Tj\nET\nQ\n$/);
+    const [[, args]] = named(bridge.calls, "open");
+    assert.deepEqual([...args.data], [9, 0xff]);
+    assert.deepEqual(bridge.pdflion.dialogs, []);
+    // The bar showed, and went.
+    assert.equal(bridge.outerContainer.children.some((/** @type {any} */ child) => child.id === "pdflionRecognition"), false);
+  });
+
+  it("reads Automatic in the user's first two languages it has, and English", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    bridge.page.navigator = { languages: ["de-CH", "en-GB", "ja", "nb", "fr"] };
+    bridge.tesseract.results = [lineOf([word("Hallo", [100, 100, 300, 150])])];
+    assert.equal(await bridge.run("recognizeText"), true);
+    assert.equal(named(bridge.calls, "Tesseract.createWorker")[0][1], "deu+nor+eng");
+  });
+
+  it("reads in the language chosen alone", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    bridge.tesseract.results = [lineOf([word("Ciao", [100, 100, 300, 150])])];
+    assert.equal(await bridge.run("recognizeText_ita"), true);
+    assert.equal(named(bridge.calls, "Tesseract.createWorker")[0][1], "ita");
+  });
+
+  it("knows each language src/shared/ocr.js lists, as menu.js names its commands", async () => {
+    const shared = fs.readFileSync(path.join(SRC, "shared", "ocr.js"), "utf8");
+    const codes = [...shared.matchAll(/\{ code: "(\w+)", tags: \[([^\]]*)\] \}/g)];
+    assert.equal(codes.length, 14);
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ pageTexts: ["Text"] });
+    for (const [, code] of codes) {
+      assert.equal(await bridge.run(`recognizeText_${code}`), false, code);
+    }
+    assert.equal(bridge.pdflion.dialogs.length, 14);
+    assert.match(BRIDGE, new RegExp(codes.map(([, code, tags]) => `\\["${code}", \\[${tags}\\]\\]`).join(",\\s*")));
+  });
+
+  it("recognises only the checked pages", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ numPages: 3 });
+    bridge.page.document.checkedPages = [3];
+    bridge.tesseract.results = [lineOf([word("Drei", [100, 100, 300, 150])])];
+    assert.equal(await bridge.run("recognizeText"), true);
+    assert.equal(named(bridge.calls, "Tesseract.recognize").length, 1);
+    assert.deepEqual(
+      named(bridge.calls, "PDFLib.addContentStream").map(([, index]) => index),
+      [2],
+    );
+  });
+
+  it("says so, and changes nothing, when every page has text", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ numPages: 2, pageTexts: ["One", "Two"] });
+    assert.equal(await bridge.run("recognizeText"), false);
+    assert.deepEqual(bridge.pdflion.dialogs, [["ocr-has-text", undefined]]);
+    assert.deepEqual(named(bridge.calls, "Tesseract.createWorker"), []);
+    assert.deepEqual(named(bridge.calls, "PDFLib.load"), []);
+  });
+
+  it("says so, and changes nothing, when it finds no text", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    assert.equal(await bridge.run("recognizeText"), false);
+    assert.deepEqual(bridge.pdflion.dialogs, [["ocr-no-text", undefined]]);
+    assert.deepEqual(named(bridge.calls, "PDFLib.load"), []);
+    assert.deepEqual(named(bridge.calls, "Tesseract.terminate"), [["Tesseract.terminate"]]);
+  });
+
+  it("says it failed, and changes nothing, when Tesseract.js doesn't load", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    bridge.tesseract.available = false;
+    assert.equal(await bridge.run("recognizeText"), false);
+    assert.deepEqual(bridge.pdflion.dialogs, [["ocr-failed", undefined]]);
+    assert.deepEqual(named(bridge.calls, "PDFLib.load"), []);
+  });
+
+  it("shows how far it is, and Cancel drops what it recognised", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ numPages: 2 });
+    bridge.tesseract.results = [lineOf([word("Eins", [100, 100, 300, 150])])];
+    bridge.tesseract.hold = new Promise(() => {});
+    const done = bridge.run("recognizeText");
+    for (let i = 0; i < 50 && !named(bridge.calls, "Tesseract.recognize").length; i++) await settle();
+    const bar = bridge.outerContainer.children.find((/** @type {any} */ child) => child.id === "pdflionRecognition");
+    assert.ok(bar, "the bar shows");
+    const [label, progress, cancel] = bar.children;
+    // Page 1 of 2, half read.
+    assert.equal(label.textContent, "Recognising text: page 1 of 2");
+    assert.equal(progress.value, 0.25);
+    cancel.click();
+    assert.equal(await done, false);
+    assert.deepEqual(bridge.pdflion.dialogs, []);
+    assert.deepEqual(named(bridge.calls, "Tesseract.terminate"), [["Tesseract.terminate"]]);
+    assert.deepEqual(named(bridge.calls, "PDFLib.load"), []);
+    assert.equal(bar.parentElement, null);
+    // Done, so another can start.
+    bridge.tesseract.hold = null;
+    bridge.tesseract.results = [lineOf([word("Zwei", [100, 100, 300, 150])])];
+    assert.equal(await bridge.run("recognizeText"), true);
+  });
+
+  it("leaves a locked document alone", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument({ info: { EncryptFilterName: "Standard" } });
+    assert.equal(await bridge.run("recognizeText"), false);
+    assert.deepEqual(bridge.pdflion.dialogs, [["locked-encrypted", undefined]]);
+    assert.deepEqual(named(bridge.calls, "script"), []);
+  });
+
+  it("adds Recognise Text to the ⋮ menu, with Automatic and the languages by name below it", async () => {
+    const bridge = loadBridge();
+    await bridge.load();
+    const { children } = bridge.menuContainer;
+    const item = children.find((child) => child.id === "pdflionSecondaryRecognizeText");
+    const list = children[children.indexOf(item) + 1];
+    assert.equal(list.id, "pdflionSecondaryOcrLanguages");
+    assert.equal(list.hidden, true);
+    const names = list.children.map((choice) => choice.title);
+    assert.deepEqual(names.slice(0, 4), ["Automatic", "Catalan", "Czech", "Danish"]);
+    assert.equal(names.length, 15);
+    assert.ok(list.children.every((choice) => choice.disabled));
+    bridge.openDocument();
+    await settle();
+    assert.ok([item, ...list.children].every((choice) => !choice.disabled));
+
+    item.click();
+    assert.equal(list.hidden, false);
+    assert.equal(item.attributes["aria-expanded"], "true");
+    // The last one chosen is marked: Automatic, until another is.
+    assert.equal(list.children[0].classes.has("toggled"), true);
+    bridge.tesseract.results = [lineOf([word("Hej", [100, 100, 300, 150])])];
+    list.children.find((choice) => choice.title === "Danish").click();
+    assert.equal(list.hidden, true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(named(bridge.calls, "secondaryToolbar.close").length, 1);
+    assert.equal(named(bridge.calls, "Tesseract.createWorker")[0][1], "dan");
   });
 });
 
@@ -4452,6 +4752,8 @@ describe("bridge.js without a native menu", () => {
       "pdflionSecondaryNew",
       "horizontalToolbarSeparator",
       "secondaryDownload",
+      "pdflionSecondaryRecognizeText",
+      "pdflionSecondaryOcrLanguages",
       "horizontalToolbarSeparator",
       "pdflionSecondaryAbout",
     ]);
@@ -4566,6 +4868,43 @@ describe("bridge.js changes to annotations", () => {
     // A drawing moved: pdf.js's storage doesn't hear of it.
     bridge.uiManager.addCommands({ type: 0 });
     assert.equal(bridge.pdflion.edited.at(-1), true);
+  });
+
+  it("ends each of Pencil's strokes as a drawing, a task after its lift or at the next press", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    /** @type {number[]} */
+    const ended = [];
+    bridge.uiManager.getLayer = (/** @type {number} */ index) => ({
+      commitOrRemove: () => ended.push(index),
+    });
+    bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 15 });
+    const unselected = () => named(bridge.calls, "ui.unselectAll").length;
+    const before = unselected();
+
+    bridge.fire("pointerup", {});
+    assert.deepEqual(ended, []);
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0]);
+    assert.equal(unselected() - before, 1);
+
+    // The browser may run the next press first, which would add its stroke
+    // to the drawing.
+    bridge.fire("pointerup", {});
+    bridge.fire("pointerdown", {});
+    assert.deepEqual(ended, [0, 0]);
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0, 0]);
+    assert.equal(unselected() - before, 2);
+
+    // A second finger lifting while a stroke is drawn ends nothing.
+    bridge.document.drawing = true;
+    bridge.fire("pointerup", {});
+    bridge.fire("pointerdown", {});
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0, 0]);
   });
 
   it("ends Pencil's open drawing before saving, so that it's saved, and unselects nothing", async () => {

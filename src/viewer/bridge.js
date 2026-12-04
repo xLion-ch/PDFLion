@@ -282,6 +282,49 @@
   /** @cantoo/pdf-lib's browser build, which defines `window.PDFLib`. */
   const PDF_LIB_URL = new URL("../../lib/pdf-lib.min.js", location.href).href;
 
+  /** Text recognition's files: Tesseract.js, its core and its models (src/shared/ocr.js). */
+  const OCR_URL = new URL("../../ocr/", location.href).href;
+
+  /** textlayer.js, which defines `window.PDFLionTextLayer`, loaded when text recognition first runs. */
+  const TEXT_LAYER_URL = new URL("../../pdflion/textlayer.js", location.href).href;
+
+  /**
+   * The languages text recognition reads, as Tesseract names them, with the
+   * language tags they're for: OCR_LANGUAGES in src/shared/ocr.js.
+   * @type {[string, string[]][]}
+   */
+  const OCR_LANGUAGES = [
+    ["eng", ["en"]],
+    ["deu", ["de"]],
+    ["fra", ["fr"]],
+    ["ita", ["it"]],
+    ["spa", ["es"]],
+    ["por", ["pt"]],
+    ["nld", ["nl"]],
+    ["swe", ["sv"]],
+    ["dan", ["da"]],
+    ["nor", ["no", "nb", "nn"]],
+    ["isl", ["is"]],
+    ["cat", ["ca"]],
+    ["pol", ["pl"]],
+    ["ces", ["cs"]],
+  ];
+
+  /** Text recognition's choice that reads the user's languages and English. */
+  const OCR_AUTOMATIC = "auto";
+
+  /** How many of the user's languages Automatic reads, besides English. */
+  const OCR_AUTOMATIC_MOST = 2;
+
+  /** Where the last language text recognition read in is kept, for every tab. */
+  const OCR_LANGUAGE_KEY = "pdflion.ocrLanguage";
+
+  /** The resolution text recognition renders pages at, in dots per inch, as scanners scan text. */
+  const OCR_DPI = 300;
+
+  /** The longest side of a page's image for text recognition, in pixels, which keeps big pages within canvas limits. */
+  const OCR_MAX_SIDE = 4200;
+
   /** Where main serves opened documents: `/doc/<token>/<name>`. */
   const DOCUMENTS_PATH = new URL("../../doc/", location.href).pathname;
 
@@ -523,8 +566,8 @@
    */
   let newFile = null;
 
-  /** @type {Promise<any> | null} @cantoo/pdf-lib, once loading it started */
-  let pdfLib = null;
+  /** @type {Map<string, Promise<any>>} the scripts loadScript() loaded, by their URLs */
+  const scripts = new Map();
 
   /**
    * @type {HTMLButtonElement[]} the buttons that change pages: Insert Page in
@@ -1208,6 +1251,14 @@
     // The web app's: Share, and saving at once, as before a tab closes.
     share: (app) => share(app),
     saveNow: (app) => saveNow(app),
+    // Edit > Recognise Text > Automatic, and each language, as the ⋮ menu's.
+    recognizeText: (app) => recognizeText(app, OCR_AUTOMATIC),
+    ...Object.fromEntries(
+      OCR_LANGUAGES.map(([code]) => [
+        `recognizeText_${code}`,
+        (/** @type {any} */ app) => recognizeText(app, code),
+      ]),
+    ),
     // Help > Action Log: the log, with what the document is like now.
     actionLog: (app) => actionReport(app),
   };
@@ -1355,6 +1406,7 @@
     addShareButtons(app);
     addSaveStatus(app);
     addAppMenuItems(app);
+    pageButtons.push(...addRecognizeItem(app));
     // At the top, before Open… and New, below what the narrowest steps add.
     // Prepended, after pen-only drawing's item.
     pageColorItems = addPageColorItems(app);
@@ -1829,30 +1881,49 @@
    * is left unselected, as overrides.css shows drawings and highlights. So is
    * a new highlight, or the next colour chosen would change it, unseen.
    *
+   * The browser may run the next press before that task, since it puts
+   * input before timers, as Chromium did on a busy Linux runner: the next
+   * stroke then joined the drawing. So a press first ends the stroke whose
+   * task hasn't run yet, before pdf.js and followLines() see the press.
+   *
    * @param {any} app
    */
   function followPencilStrokes(app) {
     const drawsMarks = () =>
       PEN_TOOLS.has(app.pdfViewer?.annotationEditorMode) && !erasing && !areaTool;
+    /** @type {ReturnType<typeof setTimeout> | null} the stroke's end, still to come */
+    let pending = null;
+    const endStroke = () => {
+      if (pending !== null) clearTimeout(pending);
+      pending = null;
+      if (!drawsMarks() || isDrawing()) return;
+      const held = heldStroke?.straight ? heldStroke : null;
+      if (held) heldStroke = null;
+      if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) {
+        // Nothing.
+      } else if (held) {
+        straightenStroke(app, held);
+      } else {
+        endPencilDrawing(app);
+      }
+      // pdf.js selects the new one, with its box and toolbar.
+      uiManager(app)?.unselectAll();
+    };
     for (const type of ["pointerup", "pointercancel"]) {
       window.addEventListener(type, () => {
         if (!drawsMarks()) return;
-        setTimeout(() => {
-          if (!drawsMarks() || isDrawing()) return;
-          const held = heldStroke?.straight ? heldStroke : null;
-          if (held) heldStroke = null;
-          if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) {
-            // Nothing.
-          } else if (held) {
-            straightenStroke(app, held);
-          } else {
-            endPencilDrawing(app);
-          }
-          // pdf.js selects the new one, with its box and toolbar.
-          uiManager(app)?.unselectAll();
-        }, 0);
+        if (pending !== null) clearTimeout(pending);
+        pending = setTimeout(endStroke, 0);
       });
     }
+    // Before followLines()'s, which would forget a held stroke.
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        if (pending !== null) endStroke();
+      },
+      true,
+    );
   }
 
   /**
@@ -2945,6 +3016,311 @@
   }
 
   /**
+   * Recognises the text of scanned pages, and adds it to them as invisible
+   * text, which Find, selecting and copying then reach: the pages checked in
+   * the thumbnails, or else every page, of which those without any text
+   * already. Each is rendered at OCR_DPI, and Tesseract.js reads it in a
+   * worker, in the language chosen, or in the user's and English. The
+   * text goes into the pages' content as an incremental update, as Insert
+   * Page does (textlayer.js writes it), so the document keeps the rest.
+   *
+   * A bar at the bottom shows how far it is, with Cancel, which drops what
+   * was recognised.
+   *
+   * @param {any} app
+   * @param {string} choice OCR_AUTOMATIC, or one of OCR_LANGUAGES' codes
+   * @returns {Promise<boolean>} whether text was added
+   */
+  function recognizeText(app, choice) {
+    logAction("Recognize text", choice);
+    rememberOcrLanguage(choice);
+    const languages = choice === OCR_AUTOMATIC ? automaticLanguages() : [choice];
+    return runPageChange(app, async () => {
+      const { pdfDocument } = app;
+      const checked = checkedPages();
+      const numbers =
+        checked.length > 0 ? checked : Array.from({ length: app.pdfViewer.pagesCount }, (_, i) => i + 1);
+      const order = pageOrder(app);
+      const run = startRecognition(app);
+      try {
+        let found;
+        try {
+          found = await recognizePages(app, numbers, languages, run);
+          // pdf.js's page tools may have moved pages meanwhile.
+          if (app.pdfDocument !== pdfDocument || pageOrder(app) !== order) throw new Error("The pages changed");
+        } catch (error) {
+          if (run.cancelled) {
+            logAction("Recognize text", "cancelled");
+            return false;
+          }
+          console.error("Couldn't recognise the text:", error);
+          run.close();
+          await pageDialog("ocr-failed");
+          return false;
+        }
+        const { pages, withoutText } = found;
+        logAction("Recognize text", `${withoutText} of ${numbers.length} pages without text, text on ${pages.length}`);
+        if (withoutText === 0 || pages.length === 0) {
+          run.close();
+          await pageDialog(withoutText === 0 ? "ocr-has-text" : "ocr-no-text");
+          return false;
+        }
+        // Too late to cancel.
+        run.show(t("recognizingTextSaving"), 1, false);
+        const changed = await changeDocument(
+          app,
+          app.page,
+          (bytes) => updateDocument(bytes, (document, lib) => addTextLayers(document, lib, pages)),
+          { selection: checked, bookmark: app.pdfViewer._location?.pdfOpenParams?.replace(/^#/, "") },
+        );
+        if (changed) announce(t("textRecognized"));
+        return changed;
+      } finally {
+        run.close();
+      }
+    });
+  }
+
+  /**
+   * @param {any} app
+   * @returns {string} the order of the pages pdf.js's page tools show, which
+   *   changes as they move, copy or delete pages
+   */
+  function pageOrder(app) {
+    return `${app.pdfViewer.pagesCount}:${app.pdfDocument?.pagesMapper?.getMapping?.() ?? ""}`;
+  }
+
+  /**
+   * @typedef {object} Recognition
+   * @property {boolean} cancelled whether Cancel was pressed
+   * @property {Promise<never>} whenCancelled rejects once it is
+   * @property {any} worker Tesseract.js's, once made
+   * @property {((message: any) => void) | null} progress what the worker says,
+   *   such as how far it read the page
+   * @property {(text: string, share: number | null, cancellable?: boolean) => void} show
+   *   what it's doing, how much of it is done, or null for unknown, and
+   *   whether Cancel shows
+   * @property {() => void} close ends it, and removes the bar
+   */
+
+  /**
+   * Shows the bar text recognition reports on, with Cancel.
+   *
+   * @param {any} app
+   * @returns {Recognition}
+   */
+  function startRecognition(app) {
+    /** @type {(reason: Error) => void} */
+    let cancel = () => {};
+    /** @type {Promise<never>} */
+    const whenCancelled = new Promise((_, reject) => {
+      cancel = reject;
+    });
+    whenCancelled.catch(() => {});
+    const text = createElement("span", { textContent: t("recognizingTextLoading") });
+    const progress = createElement("progress", { max: 1 });
+    progress.removeAttribute("value");
+    const cancelButton = createElement("button", { type: "button", textContent: t("cancel") });
+    const bar = createElement("div", { id: "pdflionRecognition" }, text, progress, cancelButton);
+    bar.setAttribute("role", "status");
+    /** @type {Recognition} */
+    const run = {
+      cancelled: false,
+      whenCancelled,
+      worker: null,
+      progress: null,
+      show(label, share, cancellable = true) {
+        text.textContent = label;
+        cancelButton.hidden = !cancellable;
+        if (share === null) progress.removeAttribute("value");
+        else progress.value = Math.min(Math.max(share, 0), 1);
+      },
+      close() {
+        bar.remove();
+        const { worker } = run;
+        run.worker = null;
+        // Ends the recognition under way, if any.
+        worker?.terminate().catch(() => {});
+      },
+    };
+    cancelButton.addEventListener("click", () => {
+      run.cancelled = true;
+      cancel(new Error("Cancelled"));
+      run.close();
+    });
+    (document.getElementById("outerContainer") ?? document.body).append(bar);
+    announce(t("recognizingTextLoading"));
+    return run;
+  }
+
+  /**
+   * @typedef {object} RecognizedPage
+   * @property {number} number the page's, as pdf.js shows it
+   * @property {any[]} lines textlayer.js's lines of the words found
+   * @property {any} viewport the one the page was rendered with, which takes
+   *   the image's pixels back to the page's coordinates
+   */
+
+  /**
+   * Finds which of the pages have no text, and recognises theirs.
+   *
+   * @param {any} app
+   * @param {number[]} numbers the pages', as pdf.js shows them
+   * @param {string[]} languages Tesseract's, the likeliest first
+   * @param {Recognition} run
+   * @returns {Promise<{ pages: RecognizedPage[], withoutText: number }>}
+   *   the pages it found text on, and how many had none before
+   */
+  async function recognizePages(app, numbers, languages, run) {
+    const { pdfDocument } = app;
+    /** @type {<T>(promise: Promise<T>) => Promise<T>} */
+    const unlessCancelled = (promise) => Promise.race([promise, run.whenCancelled]);
+    const TextLayer = await unlessCancelled(loadScript(TEXT_LAYER_URL, "PDFLionTextLayer"));
+    const scanned = [];
+    for (const number of numbers) {
+      // pdf.js maps the page number it shows to the document's.
+      const page = await unlessCancelled(pdfDocument.getPage(number));
+      if (!TextLayer.hasText(await unlessCancelled(page.getTextContent()))) scanned.push({ number, page });
+    }
+    /** @type {RecognizedPage[]} */
+    const pages = [];
+    if (scanned.length === 0) return { pages, withoutText: 0 };
+    const Tesseract = await unlessCancelled(loadScript(`${OCR_URL}tesseract.min.js`, "Tesseract"));
+    run.worker = await unlessCancelled(
+      Tesseract.createWorker(languages.join("+"), Tesseract.OEM.LSTM_ONLY, {
+        // PDFLion's own copies, never a CDN's.
+        workerPath: `${OCR_URL}worker.min.js`,
+        corePath: `${OCR_URL}tesseract-core-simd-lstm.wasm.js`,
+        langPath: OCR_URL,
+        // A worker from its URL, rather than from a blob: URL that imports it.
+        workerBlobURL: false,
+        // The models come from the app's own files, which the web app's
+        // service worker keeps, rather than Tesseract.js's IndexedDB cache.
+        cacheMethod: "none",
+        gzip: true,
+        logger: (/** @type {any} */ message) => run.progress?.(message),
+      }),
+    );
+    for (const [index, { number, page }] of scanned.entries()) {
+      const label = t("recognizingTextPage", { page: index + 1, pages: scanned.length });
+      run.show(label, index / scanned.length);
+      run.progress = (message) => {
+        if (message?.status === "recognizing text" && Number.isFinite(message.progress)) {
+          run.show(label, (index + message.progress) / scanned.length);
+        }
+      };
+      const { canvas, viewport } = await unlessCancelled(pageImage(page));
+      const { data } = await unlessCancelled(run.worker.recognize(canvas, {}, { text: false, blocks: true }));
+      // Frees the image at once, which WebKit counts against the page.
+      canvas.width = canvas.height = 0;
+      const lines = TextLayer.linesOf(data?.blocks);
+      if (lines.length > 0) pages.push({ number, lines, viewport });
+    }
+    run.progress = null;
+    return { pages, withoutText: scanned.length };
+  }
+
+  /**
+   * @returns {string[]} what Automatic reads in: the user's first languages
+   *   text recognition has, as navigator.languages names them, then English.
+   *   Each more language makes it slower, and surer of the wrong language.
+   */
+  function automaticLanguages() {
+    const codes = (navigator.languages ?? []).map((tag) => {
+      const primary = tag.toLowerCase().split("-")[0];
+      return OCR_LANGUAGES.find(([, tags]) => tags.includes(primary))?.[0];
+    });
+    const preferred = [...new Set(codes)].filter((code) => !!code && code !== "eng");
+    return [...preferred.slice(0, OCR_AUTOMATIC_MOST), "eng"];
+  }
+
+  /**
+   * @returns {{ code: string, name: string }[]} the languages, named in the
+   *   language of PDFLion's texts, sorted by name, as Edit > Recognise Text
+   *   lists them (ocrLanguageNames() in src/shared/ocr.js)
+   */
+  function ocrLanguageNames() {
+    const names = new Intl.DisplayNames([t.locale], { type: "language" });
+    return OCR_LANGUAGES.map(([code, tags]) => {
+      const name = names.of(tags[0]) ?? code;
+      return { code, name: name[0].toLocaleUpperCase(t.locale) + name.slice(1) };
+    }).sort((a, b) => a.name.localeCompare(b.name, t.locale));
+  }
+
+  /** @returns {string} the choice text recognition last read in, which the ⋮ menu marks */
+  function lastOcrLanguage() {
+    try {
+      const choice = localStorage.getItem(OCR_LANGUAGE_KEY);
+      return OCR_LANGUAGES.some(([code]) => code === choice) ? /** @type {string} */ (choice) : OCR_AUTOMATIC;
+    } catch {
+      return OCR_AUTOMATIC;
+    }
+  }
+
+  /** @param {string} choice */
+  function rememberOcrLanguage(choice) {
+    try {
+      localStorage.setItem(OCR_LANGUAGE_KEY, choice);
+    } catch {
+      // Storage may be off, and it's only a mark.
+    }
+  }
+
+  /**
+   * Renders a page as scanners scan text, without its annotations, to
+   * recognise its text.
+   *
+   * @param {any} page pdf.js's
+   * @returns {Promise<{ canvas: HTMLCanvasElement, viewport: any }>}
+   */
+  async function pageImage(page) {
+    const { width, height } = page.getViewport({ scale: 1 });
+    const scale = Math.min(OCR_DPI / 72, OCR_MAX_SIDE / Math.max(width, height, 1));
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    await page.render({
+      canvasContext: canvas.getContext("2d"),
+      viewport,
+      annotationMode: ANNOTATIONS_DISABLED,
+      background: "white",
+    }).promise;
+    return { canvas, viewport };
+  }
+
+  /**
+   * Adds the text recognised to its pages, invisible, in the standard font
+   * Helvetica, whose characters are WinAnsi's: any other becomes "?", as in
+   * text boxes. Each page's own content is wrapped in q and Q first
+   * (@cantoo/pdf-lib's normalize()), so that it starts from the page's own
+   * coordinates.
+   *
+   * @param {any} document the PDFDocument
+   * @param {any} lib @cantoo/pdf-lib
+   * @param {RecognizedPage[]} pages
+   */
+  async function addTextLayers(document, lib, pages) {
+    const TextLayer = window.PDFLionTextLayer;
+    const font = await document.embedFont(lib.StandardFonts.Helvetica);
+    const drawable = new Set(font.getCharacterSet());
+    const shown = (/** @type {string} */ value) =>
+      [...value].map((c) => (drawable.has(c.codePointAt(0) ?? 0) ? c : "?")).join("");
+    const { context } = document;
+    for (const { number, lines, viewport } of pages) {
+      const { node } = document.getPage(number - 1);
+      const name = node.newFontDictionary("PLOCR", font.ref);
+      const content = TextLayer.contentStream(lines, {
+        toPdf: (/** @type {number} */ x, /** @type {number} */ y) => viewport.convertToPdfPoint(x, y),
+        encode: (/** @type {string} */ value) => font.encodeText(shown(value)).toString(),
+        measure: (/** @type {string} */ value) => font.widthOfTextAtSize(shown(value), 1),
+        font: name.asString(),
+      });
+      if (content) node.addContentStream(context.register(context.flateStream(content)));
+    }
+  }
+
+  /**
    * Runs a page change, unless a save or another page change is under way,
    * or the document's pages may not change.
    *
@@ -3623,17 +3999,33 @@
 
   /** @returns {Promise<any>} @cantoo/pdf-lib, loaded the first time it's needed */
   function loadPdfLib() {
-    pdfLib ??= new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      script.src = PDF_LIB_URL;
-      script.onload = () => resolve(window.PDFLib);
-      script.onerror = () => {
-        pdfLib = null;
-        reject(new Error(`Couldn't load ${PDF_LIB_URL}`));
-      };
-      document.head.append(script);
-    });
-    return pdfLib;
+    return loadScript(PDF_LIB_URL, "PDFLib");
+  }
+
+  /**
+   * Loads a classic script the first time it's needed, and again after it
+   * failed.
+   *
+   * @param {string} url
+   * @param {string} name the global it defines
+   * @returns {Promise<any>} that global
+   */
+  function loadScript(url, name) {
+    let loaded = scripts.get(url);
+    if (!loaded) {
+      loaded = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = url;
+        script.onload = () => resolve(/** @type {any} */ (window)[name]);
+        script.onerror = () => {
+          scripts.delete(url);
+          reject(new Error(`Couldn't load ${url}`));
+        };
+        document.head.append(script);
+      });
+      scripts.set(url, loaded);
+    }
+    return loaded;
   }
 
   /**
@@ -3846,6 +4238,58 @@
         ),
       );
     }
+  }
+
+  /**
+   * Adds Recognise Text to the ⋮ menu, after Print and Download, as Edit >
+   * Recognise Text on the desktop, and the web app's only way to it. It shows
+   * the languages below it, Automatic first, as items that open and close
+   * under it, as Insert Page's backgrounds do, the last one chosen marked.
+   *
+   * @param {any} app
+   * @returns {HTMLButtonElement[]} the item and the languages', which change pages
+   */
+  function addRecognizeItem(app) {
+    const container = document.getElementById("secondaryToolbarButtonContainer");
+    if (!container) return [];
+    const button = makeButton("pdflionSecondaryRecognizeText", "toolbarButton labeled", t("recognizeText"));
+    button.disabled = true;
+    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-controls", "pdflionSecondaryOcrLanguages");
+    const choices = [
+      { code: OCR_AUTOMATIC, name: t("ocrAutomatic") },
+      ...ocrLanguageNames(),
+    ].map(({ code, name }) => {
+      const choice = makeButton(`pdflionSecondaryOcr-${code}`, "toolbarButton labeled pdflionOcrLanguage", name);
+      choice.disabled = true;
+      choice.setAttribute("data-language", code);
+      choice.setAttribute("role", "menuitemradio");
+      choice.addEventListener("click", () => {
+        app.secondaryToolbar?.close();
+        expand(false);
+        void recognizeText(app, code);
+      });
+      return choice;
+    });
+    const list = createElement("div", { id: "pdflionSecondaryOcrLanguages", hidden: true }, ...choices);
+    /** @param {boolean} open */
+    const expand = (open) => {
+      button.setAttribute("aria-expanded", String(open));
+      list.hidden = !open;
+      const last = lastOcrLanguage();
+      for (const choice of choices) {
+        const chosen = choice.getAttribute("data-language") === last;
+        choice.classList.toggle("toggled", chosen);
+        choice.setAttribute("aria-checked", String(chosen));
+      }
+    };
+    button.addEventListener("click", () => expand(list.hidden));
+    // Download is in a group with Print, which overrides.css always shows.
+    const download = document.getElementById("secondaryDownload");
+    const group = download?.parentElement === container ? download : download?.parentElement;
+    if (group?.parentElement === container) group.after(button, list);
+    else container.append(button, list);
+    return [button, ...choices];
   }
 
   /**

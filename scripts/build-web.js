@@ -13,6 +13,7 @@
  *   and src/shared/
  * - `web/`: src/web/, with version.js written for this build
  * - `lib/pdf-lib.min.js`: @cantoo/pdf-lib's browser build
+ * - `ocr/`: text recognition's files, as src/shared/ocr.js lists them
  * - `index.html`, `sw.js` and `manifest.webmanifest` at the root, since the
  *   service worker's scope is its folder. sw.js gets the version, and every
  *   other file of the build with its SHA-256 and size, which it keeps for
@@ -30,6 +31,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { VIEWER_CSP, WEB_HOME_CSP, WEB_SHELL_CSP } from "../src/shared/csp.js";
+import { OCR_FILES } from "../src/shared/ocr.js";
 import { BASE } from "./serve-web.js";
 
 const ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..");
@@ -241,6 +243,11 @@ export function build({ version, out = OUT }) {
     path.join(ROOT, "node_modules", "@cantoo", "pdf-lib", "dist", "pdf-lib.min.js"),
     path.join(out, "lib", "pdf-lib.min.js"),
   );
+
+  fs.mkdirSync(path.join(out, "ocr"));
+  for (const [name, file] of Object.entries(OCR_FILES)) {
+    fs.copyFileSync(path.join(ROOT, "node_modules", file), path.join(out, "ocr", name));
+  }
 
   // Last, with every other file.
   const source = fs.readFileSync(path.join(SRC, "web", "sw.js"), "utf8");
