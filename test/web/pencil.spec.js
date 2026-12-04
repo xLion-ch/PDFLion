@@ -722,7 +722,11 @@ test("the pen draws after fingers pinched, whose pointers Safari may cancel", as
       );
     });
     await penStroke(0.3 + round * 0.1, 3 + round);
-    await expect.poll(async () => (await types(frame)).length).toBe(round + 2);
+    // A drawing each, of one stroke, so that a failure tells a stroke that
+    // joined the last drawing from one that drew nothing.
+    await expect
+      .poll(async () => (await drawings(frame)).map(({ strokes }) => strokes))
+      .toEqual(Array(round + 2).fill(1));
   }
 
   // What WebKit did: a listener added with such a signal outlived its abort.

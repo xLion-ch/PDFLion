@@ -4870,6 +4870,43 @@ describe("bridge.js changes to annotations", () => {
     assert.equal(bridge.pdflion.edited.at(-1), true);
   });
 
+  it("ends each of Pencil's strokes as a drawing, a task after its lift or at the next press", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const bridge = loadBridge();
+    await bridge.load();
+    bridge.openDocument();
+    /** @type {number[]} */
+    const ended = [];
+    bridge.uiManager.getLayer = (/** @type {number} */ index) => ({
+      commitOrRemove: () => ended.push(index),
+    });
+    bridge.app.eventBus.dispatch("switchannotationeditormode", { mode: 15 });
+    const unselected = () => named(bridge.calls, "ui.unselectAll").length;
+    const before = unselected();
+
+    bridge.fire("pointerup", {});
+    assert.deepEqual(ended, []);
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0]);
+    assert.equal(unselected() - before, 1);
+
+    // The browser may run the next press first, which would add its stroke
+    // to the drawing.
+    bridge.fire("pointerup", {});
+    bridge.fire("pointerdown", {});
+    assert.deepEqual(ended, [0, 0]);
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0, 0]);
+    assert.equal(unselected() - before, 2);
+
+    // A second finger lifting while a stroke is drawn ends nothing.
+    bridge.document.drawing = true;
+    bridge.fire("pointerup", {});
+    bridge.fire("pointerdown", {});
+    t.mock.timers.tick(0);
+    assert.deepEqual(ended, [0, 0]);
+  });
+
   it("ends Pencil's open drawing before saving, so that it's saved, and unselects nothing", async () => {
     const bridge = loadBridge();
     await bridge.load();

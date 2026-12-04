@@ -32,8 +32,10 @@ export default defineConfig({
   // the shards take about as long as each other, whatever a file holds.
   fullyParallel: true,
   // WebKit on GitHub's macOS runners has left the service worker's first
-  // registration unsettled, which never happens here, so CI tries a failed
-  // test once more, and reports it as flaky if it then passes.
+  // registration unsettled, which never happens here, and which the context
+  // fixture now starts another browser for (installApp() in pdflion.js). CI
+  // still tries a failed test once more, and reports it as flaky if it then
+  // passes.
   retries: isCI ? 1 : 0,
   webServer: {
     command: `node scripts/serve-web.js --port ${PORT} dist/web`,

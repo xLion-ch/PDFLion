@@ -40,26 +40,93 @@ const CONTEXT_OPTIONS = [
 ];
 
 /**
+ * How long a first registration of the service worker may take before it
+ * counts as stalled, as the shell's REGISTER_TIMEOUT, in ms.
+ */
+const REGISTER_STALL = 15_000;
+
+/** How many browsers a test's profile gets, for registrations that stall. */
+const INSTALL_ATTEMPTS = 3;
+
+/**
+ * Opens the app once in a new profile, and waits until its service worker,
+ * having downloaded the app, controls the page, which then goes blank.
+ *
+ * WebKit on GitHub's macOS runners has left the first registration in a new
+ * profile unsettled, a launch in about fifty: it fetches sw.js and nothing
+ * more, not the modules sw.js imports, and the shell's reload doesn't
+ * help, since the browser never fetches sw.js again. Another browser does.
+ *
+ * @param {import("@playwright/test").BrowserContext} context
+ * @returns {Promise<boolean>} whether it installed, rather than stalled
+ */
+async function installApp(context) {
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto("./");
+  /** @param {() => Promise<boolean>} check @param {number} timeout */
+  const within = (check, timeout) =>
+    expect
+      .poll(() => page.evaluate(check).catch(() => false), { timeout })
+      .toBe(true)
+      .then(
+        () => true,
+        () => false,
+      );
+  const registered = await within(
+    async () => !!(await navigator.serviceWorker.getRegistration()),
+    REGISTER_STALL,
+  );
+  if (!registered) return false;
+  if (!(await within(async () => navigator.serviceWorker.controller !== null, 60_000))) {
+    throw new Error("The app's service worker registered, but never took over the page.");
+  }
+  await page.goto("about:blank");
+  return true;
+}
+
+/**
  * Playwright's test, with `context` and `page` in a persistent profile, and
- * `dir`, a folder for the test's files.
+ * `dir`, a folder for the test's files. Unless a test uses `installed:
+ * false`, the profile has run the app once, which installed its service
+ * worker (installApp()), as after a first visit, and the library is there,
+ * empty.
  */
 export const test = base.extend({
-  // A test's own locale, from test.use(), comes as a fixture.
-  context: async ({ playwright, browserName, locale }, use, testInfo) => {
-    const profile = await fs.mkdtemp(path.join(os.tmpdir(), "pdflion-web-"));
-    /** @type {Record<string, unknown>} */
-    const projectOptions = { ...testInfo.project.use, ...(locale ? { locale } : {}) };
-    const options = Object.fromEntries(
-      CONTEXT_OPTIONS.filter((key) => projectOptions[key] !== undefined).map((key) => [
-        key,
-        projectOptions[key],
-      ]),
-    );
-    const context = await playwright[browserName].launchPersistentContext(profile, options);
-    await use(context);
-    await context.close();
-    await fs.rm(profile, { recursive: true, force: true });
-  },
+  installed: [true, { option: true }],
+  // A test's own locale, from test.use(), comes as a fixture. Its own
+  // timeout, so that browsers whose first registration stalled don't take
+  // the test's.
+  context: [
+    async ({ playwright, browserName, locale, installed }, use, testInfo) => {
+      /** @type {Record<string, unknown>} */
+      const projectOptions = { ...testInfo.project.use, ...(locale ? { locale } : {}) };
+      const options = Object.fromEntries(
+        CONTEXT_OPTIONS.filter((key) => projectOptions[key] !== undefined).map((key) => [
+          key,
+          projectOptions[key],
+        ]),
+      );
+      for (let attempt = 1; ; attempt++) {
+        const profile = await fs.mkdtemp(path.join(os.tmpdir(), "pdflion-web-"));
+        const context = await playwright[browserName].launchPersistentContext(profile, options);
+        const ready = !installed || (await installApp(context));
+        if (ready) {
+          await use(context);
+        } else {
+          console.warn(
+            `Registering the service worker stalled, in browser ${attempt} of ${INSTALL_ATTEMPTS}.`,
+          );
+        }
+        await context.close();
+        await fs.rm(profile, { recursive: true, force: true });
+        if (ready) return;
+        if (attempt === INSTALL_ATTEMPTS) {
+          throw new Error(`Registering the service worker stalled in ${INSTALL_ATTEMPTS} browsers.`);
+        }
+      }
+    },
+    { timeout: INSTALL_ATTEMPTS * (REGISTER_STALL + 15_000) + 60_000 },
+  ],
   page: async ({ context }, use) => {
     await use(context.pages()[0] ?? (await context.newPage()));
   },

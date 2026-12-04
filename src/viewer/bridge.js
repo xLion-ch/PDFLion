@@ -1881,30 +1881,49 @@
    * is left unselected, as overrides.css shows drawings and highlights. So is
    * a new highlight, or the next colour chosen would change it, unseen.
    *
+   * The browser may run the next press before that task, since it puts
+   * input before timers, as Chromium did on a busy Linux runner: the next
+   * stroke then joined the drawing. So a press first ends the stroke whose
+   * task hasn't run yet, before pdf.js and followLines() see the press.
+   *
    * @param {any} app
    */
   function followPencilStrokes(app) {
     const drawsMarks = () =>
       PEN_TOOLS.has(app.pdfViewer?.annotationEditorMode) && !erasing && !areaTool;
+    /** @type {ReturnType<typeof setTimeout> | null} the stroke's end, still to come */
+    let pending = null;
+    const endStroke = () => {
+      if (pending !== null) clearTimeout(pending);
+      pending = null;
+      if (!drawsMarks() || isDrawing()) return;
+      const held = heldStroke?.straight ? heldStroke : null;
+      if (held) heldStroke = null;
+      if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) {
+        // Nothing.
+      } else if (held) {
+        straightenStroke(app, held);
+      } else {
+        endPencilDrawing(app);
+      }
+      // pdf.js selects the new one, with its box and toolbar.
+      uiManager(app)?.unselectAll();
+    };
     for (const type of ["pointerup", "pointercancel"]) {
       window.addEventListener(type, () => {
         if (!drawsMarks()) return;
-        setTimeout(() => {
-          if (!drawsMarks() || isDrawing()) return;
-          const held = heldStroke?.straight ? heldStroke : null;
-          if (held) heldStroke = null;
-          if (app.pdfViewer.annotationEditorMode !== EDITOR_INK) {
-            // Nothing.
-          } else if (held) {
-            straightenStroke(app, held);
-          } else {
-            endPencilDrawing(app);
-          }
-          // pdf.js selects the new one, with its box and toolbar.
-          uiManager(app)?.unselectAll();
-        }, 0);
+        if (pending !== null) clearTimeout(pending);
+        pending = setTimeout(endStroke, 0);
       });
     }
+    // Before followLines()'s, which would forget a held stroke.
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        if (pending !== null) endStroke();
+      },
+      true,
+    );
   }
 
   /**

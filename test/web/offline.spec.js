@@ -14,6 +14,9 @@ import {
 
 const PAPER = "compressed.tracemonkey-pldi-09.pdf";
 
+// First visits, to a server of the test's own, so the profile starts empty.
+test.use({ installed: false });
+
 test("once it has run, the app and its documents open from its own files, also without the network", async ({
   page,
 }) => {

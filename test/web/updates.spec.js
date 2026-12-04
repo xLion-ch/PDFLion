@@ -18,6 +18,9 @@ import {
 
 const PAPER = "compressed.tracemonkey-pldi-09.pdf";
 
+// First visits, to a server of the test's own, so the profile starts empty.
+test.use({ installed: false });
+
 /** Two versions of the app, the second differing only in its version. */
 const OLD = "1.0.1";
 const NEW = "1.0.2";

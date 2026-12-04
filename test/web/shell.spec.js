@@ -277,17 +277,21 @@ const stallRegistering = (page, stalls) =>
     if (loads <= stalls) ServiceWorkerContainer.prototype.register = () => new Promise(() => {});
   }, stalls);
 
-test("a first launch whose service worker never registers reloads once", async ({ page }) => {
-  await stallRegistering(page, 1);
-  await openApp(page);
-  expect(await page.evaluate(() => sessionStorage.getItem("test-loads"))).toBe("2");
-});
+test.describe("on a first launch", () => {
+  test.use({ installed: false });
 
-test("a first launch whose service worker never registers, also after reloading, says so", async ({
-  page,
-}) => {
-  await stallRegistering(page, 2);
-  await page.goto("./");
-  await expect(page.getByText("PDFLion couldn’t be downloaded.")).toBeVisible({ timeout: 40_000 });
-  expect(await page.evaluate(() => sessionStorage.getItem("test-loads"))).toBe("2");
+  test("a first launch whose service worker never registers reloads once", async ({ page }) => {
+    await stallRegistering(page, 1);
+    await openApp(page);
+    expect(await page.evaluate(() => sessionStorage.getItem("test-loads"))).toBe("2");
+  });
+
+  test("a first launch whose service worker never registers, also after reloading, says so", async ({
+    page,
+  }) => {
+    await stallRegistering(page, 2);
+    await page.goto("./");
+    await expect(page.getByText("PDFLion couldn’t be downloaded.")).toBeVisible({ timeout: 40_000 });
+    expect(await page.evaluate(() => sessionStorage.getItem("test-loads"))).toBe("2");
+  });
 });
