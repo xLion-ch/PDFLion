@@ -12,7 +12,8 @@ A PDF viewer for macOS, Windows and Linux. It's based on Mozilla's [pdf.js](http
 - File > New opens an untitled document with one blank page, US Letter or A4, whichever your region uses.
 - In the sidebar's thumbnails, and in View > Page Overview, which shows them as a grid across the window, pages can be moved, copied, cut, deleted and exported, and PDFs or images added. A click on a page in the overview opens it. These changes are saved as a new file, which leaves out some of what the old one held, such as XMP metadata, layers and document scripts, and PDFLion asks first.
 - Edit > Insert Page, also in the toolbar and above the thumbnails, adds a page after the current one, blank, lined, as a grid or dotted 5 mm apart, dotted 1 mm apart, or isometric, in light grey to write and draw over. It and Rotate Pages Left and Right above the thumbnails, in the sidebar and the page overview, are saved as additions to the end of the file, so everything else in it stays as it was.
-- Documents with a password can't have their pages changed, and signed documents ask first.
+- Edit > Recognise Text, also in the ⋮ menu, makes scans searchable: it reads the text of the pages without any, or of those checked in the thumbnails, and adds it to them invisibly, so that Find, selecting and copying reach it. It reads in your system's languages and English, or in the one chosen: Catalan, Czech, Danish, Dutch, English, French, German, Icelandic, Italian, Norwegian, Polish, Portuguese, Spanish or Swedish. It runs on your computer, and the text is saved as an addition to the end of the file. Polish and Czech letters that aren't in the standard PDF fonts, such as ł and ř, are saved as "?".
+- Documents with a password can't have their pages changed or their text recognised, and signed documents ask first.
 - Select, after the Eraser, selects drawings, highlights, text boxes and images within a rectangle, or by a click, with Shift or ⌘ (Ctrl) to add. A drag moves them, also to another page, Delete deletes them, and a selected image's handles resize it. Screenshot copies a rectangle of a page as an image, with its drawings.
 - A right click on a page, or a long press with a finger or a pen, opens a menu with Cut, Copy, Paste, Delete and Add Image from File…. Paste puts an image copied anywhere, or copied drawings, text boxes and images, where the menu opened, and Add Image from File… the image chosen. An image pasted, added or dropped on a page shows selected in Select, to move and resize it. pdf.js's own Add Image tool is gone.
 - Each of Pencil's strokes is a drawing of its own, which Undo takes back alone. The Eraser, after Pencil, erases the parts of lines it passes over, each piece left a drawing of its own, or whole drawings, also those another app left in the file, and highlights whole. A pen's eraser end erases too, without picking the Eraser.
@@ -227,6 +228,7 @@ On every platform, and on Linux both on Wayland and on X11:
 - A right click on a page shows Cut, Copy, Paste, Delete and Add Image from File…, Paste enabled only for an image or copied drawings. Add Image from File… opens the system's Open dialog for images, and puts a PNG, JPEG or SVG chosen where the menu opened. ⌘V (Ctrl+V) of an image puts it in the middle of the page, an image dragged from Finder or Explorer where it's dropped, and the toolbar has no Add Image. An image copied in Preview, a browser or a screenshot (⌃⇧⌘4) pastes centred where the menu opened, also on a page turned with View > Rotate. On an iPad, a long press opens the same menu, and Paste asks, or not for the app's own screenshot. Saving and reopening keeps the pasted image, also in Preview or Acrobat.
 - A pen's eraser end, such as a Surface Pen's, erases with Pencil on, which then draws on, with Highlight on, and with no tool on, which turns the Eraser on, and its drag doesn't scroll the page.
 - A document opens without the sidebar, also one that was closed with it open, or whose file asks for its thumbnails or outline.
+- Edit > Recognise Text > Automatic, on a scanned letter in the system's language, and German, French and Italian on scans in those languages: the bar shows each page's progress, the pages look as they did, and Find, selecting and copying get the text, its accents and umlauts, word by word and in place. After saving, Preview's and Acrobat's search find the words too, and a selection there covers them. Cancel stops at once and changes nothing. A 20-page scan finishes, and a document with text says it has some.
 - On a touchscreen with a pen, such as a Surface's: the pen's first stroke turns Draw Only with a Pen on, which the ⋮ menu shows, after which a finger scrolls and pinches with Pencil, Highlight or the Eraser on, and draws or erases nothing, while Select and Screenshot still take a finger. A palm resting on the screen while the pen draws neither scrolls nor ends the stroke. Turned off, it stays off, also after a restart. A long press of a finger on a favourite shows its menu once, without picking the favourite, and the toolbar's buttons stay large enough to tap.
 - Save as Favourite shows as an outlined button, which Tab reaches, and says Saved, then Already a Favourite when clicked again.
 - Edit Favourite, from a favourite's context menu, opens its tool's options with its settings, where Update Favourite changes it in its place, in every window. Choosing another tool leaves it as it was.
@@ -256,6 +258,7 @@ The web app, on an iPad with iPadOS 18 and one with iPadOS 26, in Safari and as 
 - A pinch with two fingers on the pages zooms the document smoothly about the fingers, and the app stays as it was. So does a pinch on the Magic Keyboard's trackpad, or at least the app doesn't zoom, from the Home Screen too.
 - A long press with a finger beside the text, with no tool on, opens the page menu, and Paste puts an image copied in Photos there. On text, it selects a word. Nothing marks the whole page.
 - Select and Screenshot work with a finger and with the Pencil, also after the Pencil turned Draw Only with a Pen on.
+- Recognise Text, from the ⋮ menu, reads a 10-page scan photographed with Files' Scan Documents, in Automatic and in a language chosen, also in Airplane Mode, without Safari reloading the tab, and Find then finds its words.
 - A scrollbar shows on the right of the pages, whose thumb a finger or the Pencil drags through the document, and it follows a scroll with a finger.
 - In Split View, Slide Over, Stage Manager and iPadOS 26's windows at their smallest, the toolbar fits, putting the drawing tools into one button and Find, Page Overview and Insert Page, with its backgrounds below it, into the ⋮ menu as it narrows, and nothing is under the window controls.
 - Home's ⓘ menu shows About, with the versions and credits, Check for Updates…, Export…, Import…, the pen setting, and the storage the documents take.
@@ -273,6 +276,7 @@ PDFLion is built on:
 - [pdf.js](https://github.com/mozilla/pdf.js) by Mozilla (Apache-2.0)
 - [Electron](https://www.electronjs.org) (MIT)
 - [@cantoo/pdf-lib](https://github.com/cantoo-scribe/pdf-lib) by Cantoo, which inserts pages (MIT)
+- [Tesseract.js](https://github.com/naptha/tesseract.js) by Project Naptha, which recognises the text of scanned pages (Apache-2.0)
 - [electron-updater](https://github.com/electron-userland/electron-builder/tree/master/packages/electron-updater), which downloads and installs updates (MIT)
 - [Material Symbols](https://github.com/google/material-design-icons) by Google, the viewer's icons (Apache-2.0)
 - a [lion icon](https://www.svgrepo.com/svg/484717/lion) from SVG Repo, the app icon (public domain)
@@ -302,6 +306,15 @@ pdf.js includes:
 - [UPNG.js and UZIP.js](https://github.com/photopea/UPNG.js) by Photopea, for PNG images (MIT)
 - [base64-arraybuffer](https://github.com/niklasvh/base64-arraybuffer) by Niklas von Hertzen (MIT)
 - path drawing from [PDFKit](https://github.com/foliojs/pdfkit) by Devon Govett (MIT), and stream decoding from pdf.js
+
+Tesseract.js includes, in the files PDFLion ships:
+
+- [tesseract.js-core](https://github.com/naptha/tesseract.js-core) by Project Naptha, Tesseract compiled to WebAssembly (Apache-2.0), built from:
+  - [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) by Google and the Tesseract contributors (Apache-2.0)
+  - [Leptonica](http://www.leptonica.org) by Dan Bloomberg, for images (BSD-2-Clause)
+  - [libpng](http://www.libpng.org/pub/png/libpng.html) (libpng-2.0), [zlib](https://zlib.net) by Jean-loup Gailly and Mark Adler (Zlib), [libjpeg](https://www.ijg.org) by the Independent JPEG Group (IJG), [LibTIFF](https://libtiff.gitlab.io/libtiff/) (libtiff) and [libwebp](https://chromium.googlesource.com/webm/libwebp) by Google (BSD-3-Clause)
+- [Tesseract's models](https://github.com/tesseract-ocr/tessdata_best) by Google, for the 14 languages it reads (Apache-2.0), as the npm packages of [@tesseract.js-data](https://github.com/naptha/tessdata) by Project Naptha (MIT)
+- [wasm-feature-detect](https://github.com/GoogleChromeLabs/wasm-feature-detect) by Google Chrome Labs (Apache-2.0), [idb-keyval](https://github.com/jakearchibald/idb-keyval) by Jake Archibald (Apache-2.0), [zlib.js](https://github.com/imaya/zlib.js) by Yuta Imaya (MIT), [bmp-js](https://github.com/shaozilee/bmp-js) by shaozilee (MIT), [is-url](https://github.com/segmentio/is-url) by Segment (MIT), [regenerator-runtime](https://github.com/facebook/regenerator) by Facebook (MIT), [buffer](https://github.com/feross/buffer) (MIT) and [ieee754](https://github.com/feross/ieee754) (BSD-3-Clause) by Feross Aboukhadijeh, bundled in its scripts
 
 electron-updater includes:
 

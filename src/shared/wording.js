@@ -108,6 +108,19 @@ const PAGE_DIALOGS = {
     confirm: () => t("changePages"),
     cancelByDefault: true,
   },
+  // Text recognition's, which adds a text layer to pages as a page change.
+  "ocr-has-text": {
+    message: (name) => t("ocrHasText", { name }),
+    detail: () => t("ocrHasTextDetail"),
+  },
+  "ocr-no-text": {
+    message: (name) => t("ocrNoText", { name }),
+    detail: () => t("ocrNoTextDetail"),
+  },
+  "ocr-failed": {
+    message: (name) => t("ocrFailed", { name }),
+    detail: () => t("ocrFailedDetail"),
+  },
   // Not about pages, but the viewer's alert all the same.
   "screenshot-failed": {
     message: () => t("screenshotFailed"),

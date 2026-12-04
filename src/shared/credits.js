@@ -34,6 +34,13 @@ export const CREDITS = [
         license: "MIT",
         url: "https://github.com/cantoo-scribe/pdf-lib",
       },
+      // Recognises the text of scanned pages (bridge.js's recognizeText()).
+      {
+        name: "Tesseract.js",
+        by: "Project Naptha",
+        license: "Apache-2.0",
+        url: "https://github.com/naptha/tesseract.js",
+      },
       // Downloads and installs updates (updates.js).
       {
         name: "electron-updater",
@@ -182,6 +189,75 @@ export const CREDITS = [
         license: "MIT",
         url: "https://github.com/foliojs/pdfkit",
       },
+    ],
+  },
+  {
+    // What the viewer loads from /ocr/ (src/shared/ocr.js): its WebAssembly
+    // core, tesseract.js-core, built from Tesseract, Leptonica and the image
+    // libraries the binary names; the models; and, bundled in dist/'s
+    // tesseract.min.js and worker.min.js, its dependencies, as its
+    // package.json and the dist/*.LICENSE.txt notices name them.
+    heading: "Tesseract.js includes",
+    components: [
+      {
+        name: "tesseract.js-core",
+        by: "Project Naptha",
+        license: "Apache-2.0",
+        url: "https://github.com/naptha/tesseract.js-core",
+      },
+      {
+        name: "Tesseract OCR",
+        by: "Google and the Tesseract contributors",
+        license: "Apache-2.0",
+        url: "https://github.com/tesseract-ocr/tesseract",
+      },
+      {
+        name: "Tesseract's models (tessdata_best)",
+        by: "Google",
+        license: "Apache-2.0",
+        url: "https://github.com/tesseract-ocr/tessdata_best",
+      },
+      // The models as npm packages, @tesseract.js-data/<language>.
+      {
+        name: "@tesseract.js-data",
+        by: "Project Naptha",
+        license: "MIT",
+        url: "https://github.com/naptha/tessdata",
+      },
+      { name: "Leptonica", by: "Dan Bloomberg", license: "BSD-2-Clause", url: "http://www.leptonica.org" },
+      { name: "libpng", license: "libpng-2.0", url: "http://www.libpng.org/pub/png/libpng.html" },
+      { name: "zlib", by: "Jean-loup Gailly and Mark Adler", license: "Zlib", url: "https://zlib.net" },
+      { name: "libjpeg", by: "the Independent JPEG Group", license: "IJG", url: "https://www.ijg.org" },
+      { name: "LibTIFF", license: "libtiff", url: "https://libtiff.gitlab.io/libtiff/" },
+      {
+        name: "libwebp",
+        by: "Google",
+        license: "BSD-3-Clause",
+        url: "https://chromium.googlesource.com/webm/libwebp",
+      },
+      {
+        name: "wasm-feature-detect",
+        by: "Google Chrome Labs",
+        license: "Apache-2.0",
+        url: "https://github.com/GoogleChromeLabs/wasm-feature-detect",
+      },
+      { name: "zlib.js", by: "Yuta Imaya", license: "MIT", url: "https://github.com/imaya/zlib.js" },
+      { name: "bmp-js", by: "shaozilee", license: "MIT", url: "https://github.com/shaozilee/bmp-js" },
+      {
+        name: "idb-keyval",
+        by: "Jake Archibald",
+        license: "Apache-2.0",
+        url: "https://github.com/jakearchibald/idb-keyval",
+      },
+      { name: "is-url", by: "Segment", license: "MIT", url: "https://github.com/segmentio/is-url" },
+      {
+        name: "regenerator-runtime",
+        by: "Facebook",
+        license: "MIT",
+        url: "https://github.com/facebook/regenerator",
+      },
+      { name: "buffer", by: "Feross Aboukhadijeh", license: "MIT", url: "https://github.com/feross/buffer" },
+      { name: "ieee754", by: "Feross Aboukhadijeh", license: "BSD-3-Clause", url: "https://github.com/feross/ieee754" },
     ],
   },
   {

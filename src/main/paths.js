@@ -8,6 +8,7 @@
  */
 import path from "node:path";
 import { app } from "electron";
+import { OCR_FILES } from "../shared/ocr.js";
 
 const appPath = app.getAppPath();
 
@@ -36,6 +37,16 @@ export const pdflionRoot = path.join(appPath, "src", "viewer");
  * production dependencies into `app.asar`.
  */
 export const pdfLibRoot = path.join(appPath, "node_modules", "@cantoo", "pdf-lib", "dist");
+
+/**
+ * Text recognition's files, served at `pdflion://app/ocr/<name>`: of
+ * Tesseract.js, its core and its models, only those `OCR_FILES` lists, which
+ * electron-builder packs into `app.asar`.
+ * @type {Record<string, string>}
+ */
+export const ocrFiles = Object.fromEntries(
+  Object.entries(OCR_FILES).map(([name, file]) => [name, path.join(appPath, "node_modules", file)]),
+);
 
 /** `src/tabs/`, the tab strip, served at `pdflion://app/tabs/`. */
 export const tabsRoot = path.join(appPath, "src", "tabs");

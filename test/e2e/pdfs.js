@@ -222,3 +222,19 @@ export async function writeBrokenForm(file) {
     .replace(/startxref\n\d+/, "startxref\n12");
   await fs.writeFile(file, Buffer.from(broken, "latin1"));
 }
+
+/**
+ * Writes a scan: a US Letter page that is a picture of text, with no text of
+ * its own, as a scanner without text recognition makes it.
+ *
+ * @param {string} file
+ * @param {Uint8Array} png the picture, which fills the page's width at the top
+ */
+export async function writeScanned(file, png) {
+  const document = await PDFDocument.create();
+  const page = document.addPage([612, 792]);
+  const image = await document.embedPng(png);
+  const height = (image.height / image.width) * 612;
+  page.drawImage(image, { x: 0, y: 792 - height, width: 612, height });
+  await fs.writeFile(file, await document.save());
+}
