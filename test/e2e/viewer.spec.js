@@ -145,6 +145,55 @@ test("menu commands reach pdf.js", async ({ pdflion }) => {
   });
 });
 
+test("in Page Scrolling, the wheel turns pages once a page is at its edge", async ({ pdflion }) => {
+  const { page } = await pdflion([await tracemonkey(await tempDir())]);
+  await page.evaluate(() => {
+    PDFViewerApplication.pdfViewer.scrollMode = 3;
+    PDFViewerApplication.pdfViewer.currentScaleValue = "page-fit";
+  });
+  const current = () => page.evaluate(() => PDFViewerApplication.page);
+  const scrollTop = () =>
+    page.evaluate(() => /** @type {HTMLElement} */ (document.getElementById("viewerContainer")).scrollTop);
+  const box = /** @type {{ x: number, y: number, width: number, height: number }} */ (
+    await page.locator("#viewerContainer").boundingBox()
+  );
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  /** @param {number} deltaY */
+  const wheel = async (deltaY) => {
+    // Apart enough to be gestures of their own.
+    await page.waitForTimeout(400);
+    await page.mouse.wheel(0, deltaY);
+  };
+
+  // A page that fits the view is at both edges.
+  await wheel(100);
+  await expect.poll(current).toBe(2);
+  await wheel(-100);
+  await expect.poll(current).toBe(1);
+
+  // A taller page scrolls first, and a gesture that scrolled turns none.
+  await page.evaluate(() => {
+    PDFViewerApplication.pdfViewer.currentScaleValue = "3";
+  });
+  await page.evaluate(() => {
+    /** @type {HTMLElement} */ (document.getElementById("viewerContainer")).scrollTop = 0;
+  });
+  await wheel(100);
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  expect(await current()).toBe(1);
+  await page.evaluate(() => {
+    const container = /** @type {HTMLElement} */ (document.getElementById("viewerContainer"));
+    container.scrollTop = container.scrollHeight;
+  });
+  await wheel(100);
+  await expect.poll(current).toBe(2);
+  await expect.poll(scrollTop).toBeLessThan(20);
+  // Back up, to the previous page's bottom.
+  await wheel(-100);
+  await expect.poll(current).toBe(1);
+  expect(await scrollTop()).toBeGreaterThan(1000);
+});
+
 test("Help > Action Log shows the document's last actions, and copies them", async ({ pdflion }) => {
   const { app, page } = await pdflion([await tracemonkey(await tempDir())]);
   await rendered(page);

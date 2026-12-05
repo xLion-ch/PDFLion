@@ -99,6 +99,15 @@
   const SWIPE_TIME = 800;
 
   /**
+   * A mouse wheel's or trackpad's scroll that turns a page in Page Scrolling:
+   * wheel events at most this far apart, in ms, are one gesture, momentum
+   * included, which turns at most one page, and only once it has pushed at
+   * least this far past the page's edge, in CSS pixels.
+   */
+  const WHEEL_GESTURE_GAP = 200;
+  const WHEEL_TURN_PUSH = 30;
+
+  /**
    * How recent a touch event must be, in ms, for a pinch's gesture events to
    * count as fingers', which pdf.js zooms by, rather than a trackpad's.
    */
@@ -8752,6 +8761,8 @@
    * right, and so does a finger's swipe to the right or left. A swipe is
    * left alone where it would draw, with a drawing tool on that fingers draw
    * with, and where the page is wider than the view, which it scrolls.
+   * Scrolling down or up with a mouse wheel or a trackpad goes to the next or
+   * previous page, once the page is at its edge (`followWheelTurns()`).
    *
    * @param {any} app
    */
@@ -8759,11 +8770,14 @@
     const container = document.getElementById("viewerContainer");
     if (!container) return;
     const isPageMode = () => app.pdfViewer?.scrollMode === SCROLL_MODE_PAGE;
-    /** @param {number} delta 1 for the next page, -1 for the previous */
-    const turn = (delta) => {
-      if (delta > 0) app.pdfViewer.nextPage();
-      else app.pdfViewer.previousPage();
-    };
+    /**
+     * @param {number} delta 1 for the next page, -1 for the previous
+     * @returns {boolean} whether the page turned
+     */
+    const turn = (delta) =>
+      delta > 0 ? app.pdfViewer.nextPage() : app.pdfViewer.previousPage();
+
+    followWheelTurns(app, container, isPageMode, turn);
 
     container.addEventListener("click", (event) => {
       const target = /** @type {Element | null} */ (event.target);
@@ -8820,6 +8834,77 @@
       { capture: true, passive: true },
     );
     container.addEventListener("touchcancel", () => (swipe = null), { capture: true, passive: true });
+  }
+
+  /**
+   * In Page Scrolling, a wheel or trackpad scrolling down past the bottom of
+   * the page goes to the next page, at its top, and scrolling up past its top
+   * to the previous page, at its bottom, as Preview does. A page that fits
+   * the view is always at both. A gesture that scrolled the page turns none,
+   * so that reaching the edge stops there, and one that turned a page scrolls
+   * the new one no further. Zooming with Ctrl or ⌘, sideways scrolling, and
+   * fields and text boxes, which scroll themselves, are left alone.
+   *
+   * @param {any} app
+   * @param {HTMLElement} container `#viewerContainer`
+   * @param {() => boolean} isPageMode
+   * @param {(delta: number) => boolean} turn
+   */
+  function followWheelTurns(app, container, isPageMode, turn) {
+    /** @type {{ last: number, scrolled: boolean, turned: boolean, push: number } | null} */
+    let gesture = null;
+    container.addEventListener(
+      "wheel",
+      (event) => {
+        if (
+          !isPageMode() ||
+          app.pdfViewer.isInPresentationMode ||
+          event.ctrlKey ||
+          event.metaKey
+        ) {
+          gesture = null;
+          return;
+        }
+        const target = /** @type {Element | null} */ (event.target);
+        if (target?.closest?.("input, textarea, select, [contenteditable]")) return;
+        if (event.timeStamp - (gesture?.last ?? -Infinity) > WHEEL_GESTURE_GAP) {
+          gesture = { last: 0, scrolled: false, turned: false, push: 0 };
+        }
+        const now = /** @type {NonNullable<typeof gesture>} */ (gesture);
+        now.last = event.timeStamp;
+        if (now.turned) {
+          event.preventDefault();
+          return;
+        }
+        if (event.deltaY === 0 || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+        const down = event.deltaY > 0;
+        // The paper's own edge, inside pdf.js's transparent border, since
+        // the margins around it may scroll a little more, as with Page Fit.
+        const pages = [...container.querySelectorAll("#viewer .page")].map((page) => {
+          const top = page.getBoundingClientRect().top + page.clientTop;
+          return { top, bottom: top + page.clientHeight };
+        });
+        if (pages.length === 0) return;
+        const view = container.getBoundingClientRect();
+        const atEdge = down
+          ? Math.max(...pages.map(({ bottom }) => bottom)) <= view.bottom + 1
+          : Math.min(...pages.map(({ top }) => top)) >= view.top - 1;
+        if (!atEdge) {
+          now.scrolled = true;
+          return;
+        }
+        if (now.scrolled) return;
+        // Lines and pages, as some mice scroll on Windows and Linux, count
+        // as a push enough each.
+        now.push +=
+          event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.abs(event.deltaY) : WHEEL_TURN_PUSH;
+        if (now.push < WHEEL_TURN_PUSH) return;
+        event.preventDefault();
+        now.turned = true;
+        if (turn(down ? 1 : -1) && !down) container.scrollTop = container.scrollHeight;
+      },
+      { passive: false },
+    );
   }
 
   /**
