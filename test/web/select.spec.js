@@ -87,10 +87,12 @@ test("a long press on a page opens its menu, whose Paste puts an image there", a
     "Copy",
     "Paste",
     "Delete",
+    "Send to Back",
     "Add Image from File…",
   ]);
   await expect(menu.getByRole("menuitem", { name: "Cut" })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Delete" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Send to Back" })).toBeDisabled();
   const at = await frame.evaluate(() => /** @type {any} */ (window).pressedAt);
 
   await menu.getByRole("menuitem", { name: "Paste" }).click();
@@ -106,6 +108,40 @@ test("a long press on a page opens its menu, whose Paste puts an image there", a
     .toBeLessThan(3);
   await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
   await expect(frame.locator("#pdflionEditorSelectButton")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("Send to Back in the page's own menu puts the image selected first on its page", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [stroke] = await editors(frame);
+  await clipboardWithImage(frame);
+  const menu = frame.locator("#pdflionPageMenu");
+  const below = [stroke.middle[0], stroke.middle[1] + 100];
+  await page.mouse.click(...(await inPage(frame, below)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).find(({ type }) => type === "stamp")?.selected).toBe(true);
+
+  // Not for the drawing.
+  await page.mouse.click(...(await inPage(frame, stroke.middle)), { button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Send to Back" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  const image = /** @type {any} */ ((await editors(frame)).find(({ type }) => type === "stamp"));
+  await page.mouse.click(...(await inPage(frame, image.middle)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Send to Back" }).click();
+  // The document reopens, with the image in it, first on the page.
+  await expect
+    .poll(() =>
+      frame.evaluate(async () => {
+        const pdfPage = await PDFViewerApplication.pdfDocument?.getPage(1).catch(() => null);
+        return pdfPage && (await pdfPage.getAnnotations()).map((/** @type {any} */ { subtype }) => subtype);
+      }),
+    )
+    .toEqual(["Stamp", "Ink"]);
 });
 
 test("Add Image from File… in the page's menu opens a file picker in the tap, and adds the image", async ({

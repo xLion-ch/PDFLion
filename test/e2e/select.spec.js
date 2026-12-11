@@ -6,7 +6,7 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, isEdited, tempDir, test } from "./pdflion.js";
+import { clickMenu, expect, isEdited, tempDir, test } from "./pdflion.js";
 import { writeLabelled } from "./pdfs.js";
 
 /** @typedef {import("./pdflion.js").ElectronApplication} ElectronApplication */
@@ -419,6 +419,7 @@ test("Paste in the pages' menu puts an image where it opened, and the select too
       "Copy": false,
       "Paste": false,
       "Delete": false,
+      "Send to Back": false,
       "Add Image from File…": true,
     });
 
@@ -522,6 +523,147 @@ test("a drawing shows over an image added after it, on the screen and as pdf.js 
   }
 });
 
+/**
+ * Draws a stroke 8 points thick across the first page, and saves it.
+ *
+ * @param {ElectronApplication} app
+ * @param {Page} page
+ */
+async function saveThickStroke(app, page) {
+  await page.locator("#editorInkButton").click();
+  await page.evaluate(() =>
+    PDFViewerApplication.eventBus.dispatch("switchannotationeditorparams", {
+      source: null,
+      type: 22, // AnnotationEditorParamsType.INK_THICKNESS
+      value: 8,
+    }),
+  );
+  await drawStroke(page, [[200, 500], [400, 500]]);
+  await clickMenu(app, page, "save");
+  await expect.poll(() => isEdited(app, page)).toBe(false);
+}
+
+/**
+ * @param {ElectronApplication} app
+ * @param {Page} page
+ * @param {number[]} box in PDF coordinates
+ * @returns {Promise<{ black: number, red: number }>} the colours shown
+ *   inside the box, 2 points in
+ */
+async function coloursIn(app, page, [x1, y1, x2, y2]) {
+  const [left, top] = await toWindow(page, x1 + 2, y2 - 2);
+  const [right, bottom] = await toWindow(page, x2 - 2, y1 + 2);
+  const shown = await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top } });
+  return countColours(app, shown.toString("base64"));
+}
+
+test("Send to Back in the pages' menu puts an image under the drawings the file had", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  let { app, page } = await pdflion([file]);
+  await saveThickStroke(app, page);
+  ({ app, page } = await pdflion([file]));
+  const restore = await keepClipboard(app);
+  try {
+    // An image added over the file's stroke covers it, as pdf.js adds it
+    // after the file's annotations.
+    await recordContextMenus(app);
+    await copyRedImage(app);
+    // Over the stroke's upper edge, so that the select tool can pick it above.
+    expect(await openPageMenu(app, page, 300, 510)).toMatchObject({ "Send to Back": false });
+    await clickContextMenu(app, "Paste");
+    const imageBox = async () => (await editors(page)).find(({ type }) => type === "stamp")?.box;
+    await expect.poll(async () => ((await imageBox()) ?? [0, 0, 0, 0])[2] - ((await imageBox()) ?? [0])[0]).toBeGreaterThan(10);
+    const box = /** @type {number[]} */ (await imageBox());
+    // With no tool on.
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => hasClass(page, "pdflionSelecting")).toBe(false);
+    await expect.poll(async () => (await coloursIn(app, page, box)).black).toBeLessThan(20);
+
+    await page.locator("#pdflionEditorSelectButton").click();
+    // Once pdf.js has switched to ink mode, after the pages in view rendered again.
+    await expect.poll(() => page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(15);
+    // On the image, clear of the stroke, which the select tool would pick.
+    expect(await openPageMenu(app, page, middle(box)[0], box[3] - 2)).toMatchObject({ "Send to Back": true });
+    await clickContextMenu(app, "Send to Back");
+    // The document reopens with the image in the file, under the stroke,
+    // in the select tool still, and edited.
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].some(
+            (editor) => editor.editorType === "stamp" && editor.annotationElementId,
+          ),
+        ),
+      )
+      .toBe(true);
+    expect(await hasClass(page, "pdflionSelecting")).toBe(true);
+    expect(await isEdited(app, page)).toBe(true);
+    const subtypes = await page.evaluate(async () => {
+      const pdfPage = await PDFViewerApplication.pdfDocument.getPage(1);
+      return (await pdfPage.getAnnotations()).map((/** @type {any} */ { subtype }) => subtype);
+    });
+    expect(subtypes).toEqual(["Stamp", "Ink"]);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => hasClass(page, "pdflionSelecting")).toBe(false);
+    await expect.poll(async () => (await coloursIn(app, page, box)).black).toBeGreaterThan(20);
+    expect((await coloursIn(app, page, box)).red).toBeGreaterThan(20);
+  } finally {
+    await restore();
+  }
+});
+
+test("an image of the file stays sharp in a tool as the page zooms in", async ({ pdflion }) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  let { app, page } = await pdflion([file]);
+  const restore = await keepClipboard(app);
+  try {
+    // 200 × 100 pixels of red and white stripes, 2 pixels wide.
+    await app.evaluate(async ({ clipboard, ClipboardItem, nativeImage }) => {
+      const [width, height] = [200, 100];
+      const bitmap = Buffer.alloc(width * height * 4);
+      for (let i = 0; i < width * height; i++) {
+        const white = Math.floor((i % width) / 2) % 2 === 1;
+        bitmap.set(white ? [255, 255, 255, 255] : [0, 0, 255, 255], i * 4);
+      }
+      const png = nativeImage.createFromBitmap(bitmap, { width, height }).toPNG();
+      await clipboard.write([new ClipboardItem({ "image/png": new Blob([png], { type: "image/png" }) })]);
+    });
+    await recordContextMenus(app);
+    await openPageMenu(app, page, 300, 500);
+    await clickContextMenu(app, "Paste");
+    await expect.poll(async () => (await editors(page)).some(({ type }) => type === "stamp")).toBe(true);
+    await clickMenu(app, page, "save");
+    await expect.poll(() => isEdited(app, page)).toBe(false);
+  } finally {
+    await restore();
+  }
+
+  // Pencil on at 50 %, where pdf.js makes the image an editor, then 300 %.
+  ({ app, page } = await pdflion([file]));
+  await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "0.5"));
+  await page.locator("#editorInkButton").click();
+  await expect.poll(async () => (await editors(page)).some(({ type }) => type === "stamp")).toBe(true);
+  await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "3"));
+  // Pink where the stripes blur together.
+  const blurred = () =>
+    page.evaluate(() => {
+      const canvas = /** @type {HTMLCanvasElement | null} */ (document.querySelector(".stampEditor canvas"));
+      if (!canvas || canvas.width < 2 * canvas.getBoundingClientRect().width * 0.9) return 1;
+      const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      let pink = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i + 1] > 60 && data[i + 1] < 200) pink++;
+      return pink / (data.length / 4);
+    });
+  await expect.poll(blurred).toBeLessThan(0.05);
+  expect(await page.locator(".stampEditor canvas").count()).toBe(1);
+});
+
 test("the pages' menu copies selected drawings, pastes them where it opens, and deletes", async ({
   pdflion,
 }) => {
@@ -540,6 +682,7 @@ test("the pages' menu copies selected drawings, pastes them where it opens, and 
       "Copy": true,
       "Paste": false,
       "Delete": true,
+      "Send to Back": false,
       "Add Image from File…": true,
     });
     expect((await editors(page))[0].selected).toBe(true);

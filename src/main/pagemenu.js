@@ -1,9 +1,9 @@
 /**
  * The context menu of a document's pages: Cut, Copy, Paste and Delete, for
  * the drawings, text boxes and images pdf.js has selected, the text selected,
- * and what the clipboard holds, and Add Image from File…. bridge.js asks for
- * it on a right click or a long press on a page, and pastes or adds an image
- * at that place.
+ * and what the clipboard holds, Send to Back, for the images selected, and
+ * Add Image from File…. bridge.js asks for it on a right click or a long
+ * press on a page, and pastes or adds an image at that place.
  *
  * Cut, Copy and Paste run here, as the Edit menu's roles do: the page gets
  * the clipboard events with the clipboard's data, without the permission to
@@ -29,6 +29,8 @@ import { t } from "../shared/i18n.js";
  * @property {boolean} text whether text is selected, which Copy takes
  * @property {boolean} editable whether pdf.js lets the document have new
  *   annotations, which Paste and Add Image from File… add
+ * @property {boolean} images whether pdf.js has images selected, which Send
+ *   to Back sends under the page's other annotations
  */
 
 /**
@@ -95,11 +97,11 @@ export function parseThumbnailMenuOptions(value) {
  */
 export function parsePageMenuOptions(value) {
   if (typeof value !== "object" || value === null) return null;
-  const { editors, text, editable } = /** @type {Record<string, unknown>} */ (value);
-  if (typeof editors !== "boolean" || typeof text !== "boolean" || typeof editable !== "boolean") {
-    return null;
-  }
-  return { editors, text, editable };
+  const fields = /** @type {Record<string, unknown>} */ (value);
+  const names = /** @type {const} */ (["editors", "text", "editable", "images"]);
+  if (names.some((name) => typeof fields[name] !== "boolean")) return null;
+  const [editors, text, editable, images] = names.map((name) => fields[name] === true);
+  return { editors, text, editable, images };
 }
 
 /**
@@ -129,12 +131,12 @@ async function clipboardTypes() {
  * @param {Electron.WebContents} webContents the tab's
  * @param {Electron.BrowserWindow} win
  * @param {PageMenuOptions} options
- * @returns {Promise<"paste" | "delete" | "add-image" | null>} Paste, which
- *   the page then expects a paste event for, Delete, which the page carries
- *   out, Add Image from File…, for which the page opens a file picker, or
- *   null for anything else, or nothing chosen
+ * @returns {Promise<"paste" | "delete" | "send-to-back" | "add-image" | null>}
+ *   Paste, which the page then expects a paste event for, Delete and Send to
+ *   Back, which the page carries out, Add Image from File…, for which the
+ *   page opens a file picker, or null for anything else, or nothing chosen
  */
-async function showPageMenu(webContents, win, { editors, text, editable }) {
+async function showPageMenu(webContents, win, { editors, text, editable, images }) {
   const pasteable = editable && canPaste(await clipboardTypes());
   return new Promise((resolve) => {
     /** @param {(contents: Electron.WebContents) => void} run */
@@ -162,6 +164,12 @@ async function showPageMenu(webContents, win, { editors, text, editable }) {
         label: t("menuDelete"),
         enabled: editors,
         click: () => resolve("delete"),
+      },
+      { type: "separator" },
+      {
+        label: t("menuSendToBack"),
+        enabled: images,
+        click: () => resolve("send-to-back"),
       },
       { type: "separator" },
       {
