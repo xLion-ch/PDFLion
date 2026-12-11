@@ -471,6 +471,90 @@
 }
 
 /*
+ * Pulling up past the end of the document (bridge.js's followPullForPage()):
+ * a hint of how far, and the sheet of backgrounds for the page it adds,
+ * at the bottom of the viewer, as text recognition's bar.
+ */
+#pdflionPullHint,
+#pdflionEndPage {
+  position: fixed;
+  z-index: 100004;
+  inset-inline: 0;
+  bottom: 16px;
+  width: fit-content;
+  max-width: calc(100% - 32px);
+  margin-inline: auto;
+  border-radius: var(--md-shape-extra-small);
+  background-color: var(--doorhanger-bg-color);
+  color: var(--main-color);
+  box-shadow: var(--md-sys-elevation-3);
+  font: menu;
+  font-size: 14px;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+#pdflionPullHint {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  pointer-events: none;
+
+  &[hidden] {
+    display: none;
+  }
+
+  & > progress {
+    width: 80px;
+    flex: none;
+    accent-color: var(--md-sys-color-primary);
+  }
+}
+
+#pdflionEndPage {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+
+  & > h2 {
+    margin: 0 0 4px;
+    font: inherit;
+    font-size: 16px;
+    font-weight: 500;
+  }
+
+  .pdflionEndPageItems {
+    display: grid;
+    grid-template-columns: repeat(3, auto);
+    gap: 4px;
+  }
+
+  .pdflionBackgroundItem {
+    width: auto;
+    min-height: 44px;
+  }
+
+  & > button {
+    align-self: end;
+    min-height: 40px;
+    padding-inline: 12px;
+    border: none;
+    border-radius: var(--md-shape-full);
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  & > button:hover {
+    background-color: color-mix(in srgb, currentColor var(--md-hover), transparent);
+  }
+}
+
+/*
  * Text recognition's progress (bridge.js's recognizeText()), as Material's
  * snackbar at the bottom of the viewer: what it's doing, a bar, and Cancel.
  */
@@ -2124,7 +2208,7 @@ dialog .buttonRow {
 
 /* PDFLion's own menu and rectangle, in high contrast. */
 @media (forced-colors: active) {
-  :is(#pdflionPageMenu, #pdflionRecognition) {
+  :is(#pdflionPageMenu, #pdflionRecognition, #pdflionPullHint, #pdflionEndPage) {
     border: 1px solid CanvasText;
   }
 

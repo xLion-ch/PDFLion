@@ -519,3 +519,57 @@ test("the pages have a scrollbar of their own, whose thumb a finger drags", asyn
   const frameWidth = await frame.evaluate(() => innerWidth);
   expect(Math.round((before?.x ?? 0) + (before?.width ?? 0))).toBe(frameWidth);
 });
+
+test("a finger that pulls up past the end by half the view adds a page there, on the background chosen", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await frame.evaluate(() => {
+    const container = /** @type {HTMLElement} */ (document.getElementById("viewerContainer"));
+    container.scrollTop = container.scrollHeight;
+  });
+  await expect.poll(() => frame.evaluate(() => PDFViewerApplication.page)).toBe(14);
+  const finger = { identifier: 31 };
+  /**
+   * @param {number} to the share of the view it pulls up by, from near its bottom
+   * @returns {Promise<string | null>} what the hint said before the lift
+   */
+  const pull = async (to) => {
+    const steps = Array.from({ length: 10 }, (_, step) => ({
+      ...finger,
+      type: /** @type {const} */ ("touchmove"),
+      at: /** @type {[number, number]} */ ([0.5, 0.95 - (to * (step + 1)) / 10]),
+    }));
+    await dispatch(frame, "#viewerContainer", [
+      { ...finger, type: "touchstart", at: [0.5, 0.95] },
+      ...steps,
+    ]);
+    const hint = frame.locator("#pdflionPullHint");
+    const said = (await hint.isVisible()) ? await hint.textContent() : null;
+    await dispatch(frame, "#viewerContainer", [
+      { ...finger, type: "touchend", at: [0.5, 0.95 - to] },
+    ]);
+    return said;
+  };
+
+  // A short pull only hints.
+  expect(await pull(0.3)).toBe("Pull up to add a page");
+  await expect(frame.locator("#pdflionPullHint")).toBeHidden();
+  await expect(frame.locator("#pdflionEndPage")).toHaveCount(0);
+
+  // A long one asks for the background, and Esc cancels.
+  expect(await pull(0.7)).toBe("Release to add a page");
+  const sheet = frame.locator("#pdflionEndPage");
+  await expect(sheet).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  expect(await frame.evaluate(() => PDFViewerApplication.pagesCount)).toBe(14);
+
+  await pull(0.7);
+  await frame.locator("#pdflionEndPage-lined").click();
+  await expect(sheet).toHaveCount(0);
+  await expect.poll(() => frame.evaluate(() => PDFViewerApplication.pagesCount)).toBe(15);
+  await expect.poll(() => frame.evaluate(() => PDFViewerApplication.page)).toBe(15);
+});

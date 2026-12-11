@@ -99,6 +99,14 @@
   const SWIPE_TIME = 800;
 
   /**
+   * How far a finger pulls up past the end of the document before a page is
+   * added there, as a share of the view's height, and how far before the
+   * hint shows, in CSS pixels.
+   */
+  const PULL_FOR_PAGE = 0.5;
+  const PULL_HINT = 24;
+
+  /**
    * A mouse wheel's or trackpad's scroll that turns a page in Page Scrolling:
    * wheel events at most this far apart, in ms, are one gesture, momentum
    * included, which turns at most one page, and only once it has pushed at
@@ -598,6 +606,9 @@
 
   /** Whether the page overview is open: see openOverview(). */
   let overview = false;
+
+  /** @type {HTMLElement | null} the sheet chooseEndPage() shows, while it does */
+  let endPageSheet = null;
 
   /** The views manager's view before the overview opened, as a `SidebarView`. */
   let viewBeforeOverview = SIDEBAR_NONE;
@@ -1483,6 +1494,7 @@
       followImageDrops(app);
       followPen(app);
       followPageTurns(app);
+      followPullForPage(app);
       followTrackpadPinch(app);
       followFavourites(app);
       followToolsMenu(app);
@@ -2991,13 +3003,15 @@
    * @param {any} app
    * @param {string} background one of PAGE_BACKGROUNDS', such as "lined"
    * @param {boolean} [fromThumbnails] whether the thumbnails' header asked
+   * @param {number} [after] the page to insert it after, rather than those
    * @returns {Promise<boolean>} whether the page was inserted
    */
-  function insertPage(app, background, fromThumbnails = false) {
-    logAction("Insert page", background);
+  function insertPage(app, background, fromThumbnails = false, after = 0) {
+    logAction("Insert page", after ? `${background}, after page ${after}` : background);
     return runPageChange(app, () => {
       // The page to insert after, which is also the new page's index.
-      const index = ((overview || fromThumbnails) && checkedPages().at(-1)) || app.page;
+      const index =
+        after || ((overview || fromThumbnails) && checkedPages().at(-1)) || app.page;
       const { view, rotate } = app.pdfViewer.getPageView(index - 1).pdfPage;
       const [width, height] = [view[2] - view[0], view[3] - view[1]];
       // A page shown on its side, by its /Rotate, is as wide as it's tall.
@@ -9378,6 +9392,171 @@
       { capture: true, passive: true },
     );
     container.addEventListener("touchcancel", () => (swipe = null), { capture: true, passive: true });
+  }
+
+  /**
+   * A finger that pulls the pages up past the end of the document, by more
+   * than half the view's height, adds a page there: a hint at the bottom
+   * shows how far it has pulled, and its lift opens a sheet of Insert Page's
+   * backgrounds (chooseEndPage()). It counts from where the pages reached
+   * their end, on the last page, so a swipe that scrolls there first pulls
+   * only by the rest. A second finger, a pen's own touches, a drawing tool
+   * that fingers draw with, and documents locked against page changes are
+   * left alone, as are the page overview and Presentation Mode.
+   *
+   * @param {any} app
+   */
+  function followPullForPage(app) {
+    const container = document.getElementById("viewerContainer");
+    if (!container) return;
+    /** @type {{ hint: HTMLElement, text: HTMLElement, progress: HTMLProgressElement } | null} */
+    let shown = null;
+    /**
+     * Shows how far the finger pulled, made at the first pull.
+     * @param {number} pulled in CSS pixels
+     * @param {number} share of what adds a page
+     */
+    const showHint = (pulled, share) => {
+      if (!shown && pulled < PULL_HINT) return;
+      if (!shown) {
+        const text = createElement("span");
+        const progress = /** @type {HTMLProgressElement} */ (createElement("progress", { max: 1 }));
+        const hint = createElement("div", { id: "pdflionPullHint" }, text, progress);
+        hint.setAttribute("role", "status");
+        document.body.append(hint);
+        shown = { hint, text, progress };
+      }
+      shown.hint.hidden = pulled < PULL_HINT;
+      shown.progress.value = Math.min(share, 1);
+      shown.text.textContent = t(share >= 1 ? "releaseToAddPage" : "pullToAddPage");
+    };
+    /** @type {{ id: number, from: number | null, pull: number } | null} */
+    let pull = null;
+    const atEnd = () =>
+      app.pdfDocument &&
+      app.page === app.pagesCount &&
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 2;
+    const end = () => {
+      pull = null;
+      if (shown) shown.hint.hidden = true;
+    };
+    container.addEventListener(
+      "touchstart",
+      (event) => {
+        const [touch] = event.touches;
+        const drawsWithFingers =
+          isToolMode(app.pdfViewer?.annotationEditorMode) &&
+          !isFingerKeptOff(app, /** @type {any} */ ({ pointerType: "touch" }));
+        if (
+          event.touches.length !== 1 ||
+          /** @type {any} */ (touch).touchType === "stylus" ||
+          drawsWithFingers ||
+          busy ||
+          locked ||
+          overview ||
+          endPageSheet ||
+          app.pdfViewer?.isInPresentationMode
+        ) {
+          end();
+          return;
+        }
+        pull = { id: touch.identifier, from: null, pull: 0 };
+      },
+      { capture: true, passive: true },
+    );
+    container.addEventListener(
+      "touchmove",
+      (event) => {
+        if (!pull) return;
+        const touch = [...event.touches].find(({ identifier }) => identifier === pull?.id);
+        if (!touch || event.touches.length !== 1) {
+          end();
+          return;
+        }
+        // Where the pages reached their end, and from where the finger came
+        // back down, which pulls anew.
+        if (pull.from === null || touch.clientY > pull.from) {
+          pull.from = atEnd() ? touch.clientY : null;
+        }
+        pull.pull = pull.from === null ? 0 : pull.from - touch.clientY;
+        showHint(pull.pull, pull.pull / (container.clientHeight * PULL_FOR_PAGE));
+      },
+      { capture: true, passive: true },
+    );
+    container.addEventListener(
+      "touchend",
+      (event) => {
+        const done = pull;
+        if (!done || event.touches.length > 0) return;
+        end();
+        if (done.pull >= container.clientHeight * PULL_FOR_PAGE && atEnd()) {
+          logAction("Pull", "add page at the end");
+          chooseEndPage(app);
+        }
+      },
+      { capture: true, passive: true },
+    );
+    container.addEventListener("touchcancel", end, { capture: true, passive: true });
+  }
+
+  /**
+   * Asks which background the page added after the last one gets, in a
+   * sheet at the bottom of the viewer: Insert Page's backgrounds, and
+   * Cancel, which Esc and a press elsewhere do too.
+   *
+   * @param {any} app
+   */
+  function chooseEndPage(app) {
+    if (endPageSheet) return;
+    const closing = new AbortController();
+    const close = () => {
+      closing.abort();
+      sheet.remove();
+      endPageSheet = null;
+    };
+    const items = createElement(
+      "div",
+      { className: "pdflionEndPageItems" },
+      ...PAGE_BACKGROUNDS.map(([background, text]) => {
+        const item = backgroundItem(`pdflionEndPage-${background}`, background, text);
+        item.addEventListener("click", () => {
+          close();
+          void insertPage(app, background, false, app.pagesCount);
+        });
+        return item;
+      }),
+    );
+    const cancel = createElement("button", { type: "button", textContent: t("cancel") });
+    cancel.addEventListener("click", close);
+    const sheet = createElement(
+      "div",
+      { id: "pdflionEndPage" },
+      createElement("h2", { textContent: t("addPageAtEnd") }),
+      items,
+      cancel,
+    );
+    sheet.setAttribute("role", "dialog");
+    sheet.setAttribute("aria-label", t("addPageAtEnd"));
+    document.body.append(sheet);
+    endPageSheet = sheet;
+    const { signal } = closing;
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (!sheet.contains(/** @type {Node} */ (event.target))) close();
+      },
+      { capture: true, signal },
+    );
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        close();
+      },
+      { capture: true, signal },
+    );
   }
 
   /**
