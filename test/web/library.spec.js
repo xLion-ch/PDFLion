@@ -209,8 +209,7 @@ test("a page change that drops XMP asks first, and saves once the tab is left", 
 
   // The second page, deleted from the sidebar's Manage menu.
   await viewer.locator("#viewsManagerToggleButton").click();
-  const checkbox = viewer.locator('#thumbnailsView .thumbnail[page-number="2"] > input');
-  await checkbox.check();
+  await viewer.locator('#thumbnailsView .thumbnail[page-number="2"] > .thumbnailImageContainer').click();
   await viewer.locator("#viewsManagerStatusActionButton").click();
   await viewer.locator("#viewsManagerStatusActionDelete").click();
   await expect(page.locator("dialog .message")).toHaveText("Saving removes some information from “Labelled.pdf”.");

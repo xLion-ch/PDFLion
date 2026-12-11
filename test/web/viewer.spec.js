@@ -134,13 +134,16 @@ test("Rotate Pages in the overview turns the current page, and saves it", async 
   expect(stored.getPage(0).getRotation().angle).toBe(270);
 });
 
-test("a click on a page in the overview goes to it, and closes the overview", async ({ page }) => {
+test("a click on a page in the overview selects it, and a double click opens it", async ({ page }) => {
   const viewer = await openDocument(page);
   await viewer.locator("#pdflionPageOverview").click();
   await expect(viewer.locator("#outerContainer")).toHaveClass(/pdflionPageOverview/);
-  const thumbnail = viewer.locator('#thumbnailsView .thumbnail[page-number="3"], #thumbnailsView [data-page-number="3"]').first();
+  const thumbnail = viewer.locator('#thumbnailsView .thumbnail[page-number="3"] > .thumbnailImageContainer');
   await thumbnail.scrollIntoViewIfNeeded();
   await thumbnail.click();
+  await expect(viewer.locator('#thumbnailsView .thumbnail[page-number="3"] > input')).toBeChecked();
+  await expect(viewer.locator("#outerContainer")).toHaveClass(/pdflionPageOverview/);
+  await thumbnail.dblclick();
   await expect(viewer.locator("#outerContainer")).not.toHaveClass(/pdflionPageOverview/);
   await expect.poll(() => viewer.evaluate(() => window.PDFViewerApplication.page)).toBe(3);
 });

@@ -27,6 +27,7 @@ const named = (calls, name) => calls.filter(([other]) => other === name);
 const THUMBNAILS = "#thumbnailsView";
 const THUMBNAIL_IMAGE = "#thumbnailsView > .thumbnail > .thumbnailImageContainer";
 const CURRENT_THUMBNAIL = `${THUMBNAIL_IMAGE}[aria-current="page"]`;
+const THUMBNAIL_CHECKBOX = "#thumbnailsView > .thumbnail > input";
 const CHECKED_THUMBNAIL = "#thumbnailsView > .thumbnail > input:checked";
 const DRAGGING_PAGES = "#thumbnailsView.isDragging";
 const TAKING_FILES = "#thumbnailsView.isDraggingFile";
@@ -74,6 +75,78 @@ class SyntheticEvent {
   stopImmediatePropagation() {
     this.stopped = this.immediateStopped = true;
   }
+}
+
+/**
+ * @param {number} number
+ * @returns {any} a page's thumbnail, as an event's target
+ */
+function thumbnail(number) {
+  return {
+    /** @param {string} selector */
+    closest(selector) {
+      return selector === "#thumbnailsView > .thumbnail > .thumbnailImageContainer" ? this : null;
+    },
+    /** @param {string} name */
+    getAttribute: (name) => (name === "page-number" ? String(number) : null),
+    matches: () => false,
+  };
+}
+
+/** @returns {any} the thumbnails' container itself, beside the pages, as an event's target */
+function beside() {
+  return { closest: () => null, matches: () => true };
+}
+
+/**
+ * Dispatches an event on the thumbnails, as the browser would, and lets
+ * what it starts run.
+ *
+ * @param {any} bridge
+ * @param {any} target
+ * @param {object} [init] the event's other properties
+ * @returns {Promise<any>} the event, which records whether it was stopped or prevented
+ */
+async function click(bridge, target, init = {}) {
+  const event = thumbnailEvent("click", target, init);
+  bridge.thumbnailsView.dispatchEvent(event);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return event;
+}
+
+/**
+ * @param {string} type
+ * @param {any} target
+ * @param {object} [init]
+ * @returns {any} an event of the thumbnails
+ */
+function thumbnailEvent(type, target, init = {}) {
+  return {
+    type,
+    target,
+    timeStamp: 0,
+    button: 0,
+    pointerType: "mouse",
+    isTrusted: true,
+    clientX: 10,
+    clientY: 20,
+    shiftKey: false,
+    metaKey: false,
+    ctrlKey: false,
+    stopped: false,
+    prevented: false,
+    stopPropagation() {
+      this.stopped = true;
+    },
+    stopImmediatePropagation() {
+      this.stopped = true;
+    },
+    preventDefault() {
+      this.prevented = true;
+      this.defaultPrevented = true;
+    },
+    ...init,
+  };
 }
 
 /**
@@ -419,6 +492,7 @@ function loadBridge({
    *   or unchecks, as in pdf.js
    */
   const checkbox = (number) => ({
+    parentElement: { getAttribute: (/** @type {string} */ name) => (name === "page-number" ? String(number) : null) },
     get checked() {
       return document.checkedPages.includes(number);
     },
@@ -471,6 +545,8 @@ function loadBridge({
   const viewerContainer = Object.assign(new Element("div"), { id: "viewerContainer" });
   /** The thumbnails' container, whose clicks pdf.js stops. */
   const thumbnailsView = Object.assign(new Element("div"), { id: "thumbnailsView" });
+  /** What scrolls the thumbnails, which a long press there opens their menu on. */
+  const viewsManagerContent = Object.assign(new Element("div"), { id: "viewsManagerContent" });
   /**
    * pdf.js's drawing tools' group, which the stand-in toolbar shows as
    * coming before them, rather than holding them.
@@ -555,6 +631,7 @@ function loadBridge({
       if (id === viewsManagerElement.id) return viewsManagerElement;
       if (id === pencilButton.id) return pencilButton;
       if (id === viewerContainer.id) return viewerContainer;
+      if (id === viewsManagerContent.id) return viewsManagerContent;
       if (id === undoBar.id) return undoBar;
       if (toolbar && id === menuContainer.id) return menuContainer;
       if (toolbar && id === secondaryDownload.id) return secondaryDownload;
@@ -581,6 +658,12 @@ function loadBridge({
     checked: false,
     /** The numbers of the thumbnails whose checkboxes are checked, for querySelectorAll(). */
     checkedPages: /** @type {number[]} */ ([]),
+    /** How many thumbnails have checkboxes, as pdf.js's page tools give them. */
+    thumbnailCount: 0,
+    /** Whether pdf.js waits to paste pages copied or cut. */
+    pasting: false,
+    /** @type {Record<string, any>} more elements, by the selector the bridge finds them with */
+    elements: {},
     /** Whether pdf.js is dragging pages in the thumbnails. */
     dragging: false,
     /**
@@ -594,6 +677,8 @@ function loadBridge({
       if (selector === ".annotationEditorLayer.drawing" && this.drawing) return {};
       if (selector === CHECKED_THUMBNAIL && this.checked) return {};
       if (selector === DRAGGING_PAGES && this.dragging) return {};
+      if (selector === "#thumbnailsView.pasteMode" && this.pasting) return {};
+      if (Object.hasOwn(this.elements, selector)) return this.elements[selector];
       if (selector === CURRENT_THUMBNAIL) return currentThumbnail;
       if (selector === THUMBNAILS) return thumbnailsView;
       if (selector === HIGHLIGHT_SWATCH && this.highlightColor) {
@@ -624,6 +709,9 @@ function loadBridge({
           tool(pencilButton),
           ...(eraser ? [eraser] : []),
         ];
+      }
+      if (selector === THUMBNAIL_CHECKBOX) {
+        return Array.from({ length: this.thumbnailCount }, (_, i) => checkbox(i + 1));
       }
       if (selector !== CHECKED_THUMBNAIL) return [];
       return this.checkedPages.map((number) => ({
@@ -2159,6 +2247,7 @@ describe("bridge.js page overview", () => {
         ["pdflionRotatePagesLeft", "Rotate Pages Left", true],
         ["pdflionRotatePagesRight", "Rotate Pages Right", true],
         ["pdflionOverviewInsertPage", undefined, undefined],
+        ["pdflionSelectPages", "Select", undefined],
       ],
     );
     const [insert, menu] = tools.children[2].children;
@@ -2253,21 +2342,17 @@ describe("bridge.js page overview", () => {
     assert.ok(!isOpen(bridge));
   });
 
-  it("closes with a click on a page, once pdf.js went to the page", async () => {
+  it("opens a page with a click where pages can't be selected, once pdf.js went to it", async () => {
     const bridge = loadBridge();
     await bridge.load();
     bridge.run("pageOverview");
-    const click = (/** @type {any} */ target) => {
-      bridge.thumbnailsView.dispatchEvent({ type: "click", target });
-      return new Promise((resolve) => setTimeout(resolve, 0));
-    };
-    await click(element(THUMBNAILS));
+    await click(bridge, beside());
     assert.ok(isOpen(bridge));
-    await click(element(THUMBNAIL_IMAGE));
+    await click(bridge, thumbnail(2));
     assert.ok(!isOpen(bridge));
     // Closed, a click on a thumbnail in the sidebar leaves it open.
     bridge.app.viewsManager.visibleView = 1;
-    await click(element(THUMBNAIL_IMAGE));
+    await click(bridge, thumbnail(2));
     assert.equal(bridge.app.viewsManager.visibleView, 1);
   });
 
@@ -2410,6 +2495,199 @@ describe("bridge.js page overview", () => {
   });
 });
 
+describe("bridge.js thumbnails' selection", () => {
+  /**
+   * @param {object} [options] loadBridge()'s
+   * @returns {Promise<any>} a bridge with a document of 4 pages, whose
+   *   thumbnails show in the sidebar
+   */
+  const withThumbnails = async (options) => {
+    const bridge = loadBridge(options);
+    await bridge.load();
+    bridge.openDocument({ numPages: 4 });
+    await settle();
+    bridge.page.document.thumbnailCount = 4;
+    bridge.app.viewsManager.visibleView = 1;
+    return bridge;
+  };
+
+  /** @param {any} bridge @returns {number[]} */
+  const selected = (bridge) => [...bridge.page.document.checkedPages].sort((a, b) => a - b);
+
+  /** @param {ReturnType<typeof loadBridge>} bridge */
+  const isOpen = (bridge) => bridge.outerContainer.classes.has("pdflionPageOverview");
+
+  it("selects a page alone with a click in the sidebar, and lets pdf.js go to it", async () => {
+    const bridge = await withThumbnails();
+    bridge.page.document.checkedPages = [1, 3];
+    const event = await click(bridge, thumbnail(2));
+    assert.deepEqual(selected(bridge), [2]);
+    assert.equal(event.stopped, false, "pdf.js goes to the page");
+  });
+
+  it("selects a page as a mouse presses it, unless it's selected, so that a drag moves it", async () => {
+    const bridge = await withThumbnails();
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("pointerdown", thumbnail(3)));
+    assert.deepEqual(selected(bridge), [3]);
+    bridge.page.document.checkedPages = [2, 3];
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("pointerdown", thumbnail(3)));
+    assert.deepEqual(selected(bridge), [2, 3], "a drag moves the selection");
+    // A finger may scroll instead.
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("pointerdown", thumbnail(1), { pointerType: "touch" }));
+    assert.deepEqual(selected(bridge), [2, 3]);
+  });
+
+  it("adds or takes out a page with ⌘, and selects a range with ⇧", async () => {
+    const bridge = await withThumbnails();
+    await click(bridge, thumbnail(1));
+    const added = await click(bridge, thumbnail(3), { metaKey: true });
+    assert.deepEqual(selected(bridge), [1, 3]);
+    assert.equal(added.stopped, true, "pdf.js doesn't go to the page");
+    await click(bridge, thumbnail(1), { metaKey: true });
+    assert.deepEqual(selected(bridge), [3]);
+    // From the page clicked last.
+    await click(bridge, thumbnail(4), { shiftKey: true });
+    assert.deepEqual(selected(bridge), [1, 2, 3, 4]);
+  });
+
+  it("takes Ctrl rather than ⌘ where shortcuts use it", async () => {
+    const bridge = await withThumbnails({ commandKey: "ctrl" });
+    await click(bridge, thumbnail(1));
+    await click(bridge, thumbnail(2), { ctrlKey: true });
+    assert.deepEqual(selected(bridge), [1, 2]);
+  });
+
+  it("clears the selection with a click beside the pages, or Esc in the thumbnails", async () => {
+    const bridge = await withThumbnails();
+    bridge.page.document.checkedPages = [1, 2];
+    await click(bridge, beside());
+    assert.deepEqual(selected(bridge), []);
+    bridge.page.document.checkedPages = [4];
+    bridge.page.document.activeElement = bridge.viewsManagerElement.inside;
+    assert.ok(bridge.fire("keydown", { key: "Escape" }).prevented);
+    assert.deepEqual(selected(bridge), []);
+  });
+
+  it("selects every page with ⌘A while the thumbnails have the focus", async () => {
+    const bridge = await withThumbnails();
+    const outside = bridge.fire("keydown", { key: "a", metaKey: true });
+    assert.equal(outside.prevented, false);
+    assert.deepEqual(selected(bridge), []);
+    bridge.page.document.activeElement = bridge.viewsManagerElement.inside;
+    assert.ok(bridge.fire("keydown", { key: "a", metaKey: true }).prevented);
+    assert.deepEqual(selected(bridge), [1, 2, 3, 4]);
+  });
+
+  it("only selects with a click in the overview, and opens the page with a double click", async () => {
+    const bridge = await withThumbnails();
+    bridge.run("pageOverview");
+    const first = await click(bridge, thumbnail(3), { timeStamp: 1000 });
+    assert.equal(first.stopped, true, "pdf.js doesn't go to the page");
+    assert.deepEqual(selected(bridge), [3]);
+    assert.ok(isOpen(bridge));
+    await click(bridge, thumbnail(3), { timeStamp: 2000 });
+    assert.ok(isOpen(bridge), "too late for a double click");
+    await click(bridge, thumbnail(3), { timeStamp: 2300 });
+    assert.ok(!isOpen(bridge));
+    assert.equal(bridge.app.page, 3);
+  });
+
+  it("toggles pages with taps in Select mode, until Done", async () => {
+    const bridge = await withThumbnails();
+    const button = bridge.header[0].children.find((/** @type {any} */ child) => child.id === "pdflionSelectPages");
+    button.listeners.click();
+    assert.ok(bridge.outerContainer.classes.has("pdflionSelectingPages"));
+    assert.equal(button.children[0].textContent, "Done");
+    await click(bridge, thumbnail(1), { pointerType: "touch" });
+    await click(bridge, thumbnail(4), { pointerType: "touch" });
+    assert.deepEqual(selected(bridge), [1, 4]);
+    await click(bridge, thumbnail(1), { pointerType: "touch" });
+    assert.deepEqual(selected(bridge), [4]);
+    button.listeners.click();
+    assert.ok(!bridge.outerContainer.classes.has("pdflionSelectingPages"));
+    assert.equal(button.children[0].textContent, "Select");
+  });
+
+  it("leaves the selection to pdf.js while it waits to paste pages", async () => {
+    const bridge = await withThumbnails();
+    bridge.page.document.checkedPages = [];
+    bridge.page.document.pasting = true;
+    const event = await click(bridge, thumbnail(2));
+    assert.deepEqual(selected(bridge), []);
+    assert.equal(event.stopped, false);
+  });
+
+  it("asks the host for the thumbnails' menu, selecting the page pressed alone first", async () => {
+    const bridge = await withThumbnails();
+    bridge.page.document.checkedPages = [1];
+    /** @type {any[]} */
+    const asked = [];
+    /** @type {(choice: string | null) => void} */
+    let answer = () => {};
+    bridge.pdflion.showThumbnailMenu = (/** @type {any} */ options) => {
+      asked.push({ ...options });
+      return new Promise((resolve) => (answer = resolve));
+    };
+    const event = thumbnailEvent("contextmenu", thumbnail(3), { button: 2 });
+    bridge.thumbnailsView.dispatchEvent(event);
+    assert.ok(event.prevented);
+    assert.deepEqual(selected(bridge), [3]);
+    assert.deepEqual(asked, [
+      { selected: true, deletable: true, pasting: false, changeable: true, selectMode: false },
+    ]);
+    const deleteItem = element();
+    bridge.page.document.elements["#viewsManagerStatusActionDelete"] = deleteItem;
+    answer("delete");
+    await settle();
+    assert.equal(deleteItem.clicks, 1);
+
+    // A long press, which the bridge dispatches itself, offers Select Pages.
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("contextmenu", thumbnail(3), { isTrusted: false }));
+    assert.equal(asked[1].selectMode, true);
+    answer("select-pages");
+    await settle();
+    assert.ok(bridge.outerContainer.classes.has("pdflionSelectingPages"));
+
+    // A page pressed in Select mode joins the selection.
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("contextmenu", thumbnail(1), { isTrusted: false }));
+    assert.deepEqual(selected(bridge), [1, 3]);
+    assert.equal(asked[2].selectMode, false);
+    answer("select-all");
+    await settle();
+    assert.deepEqual(selected(bridge), [1, 2, 3, 4]);
+    assert.equal(asked[2].deletable, true);
+  });
+
+  it("pastes before or after the page pressed through pdf.js's paste buttons", async () => {
+    const bridge = await withThumbnails();
+    bridge.page.document.pasting = true;
+    /** @type {(choice: string | null) => void} */
+    let answer = () => {};
+    /** @type {any[]} */
+    const asked = [];
+    bridge.pdflion.showThumbnailMenu = (/** @type {any} */ options) => {
+      asked.push({ ...options });
+      return new Promise((resolve) => (answer = resolve));
+    };
+    const first = element();
+    const afterTwo = element();
+    const { elements } = bridge.page.document;
+    elements['#thumbnailsView > .thumbnail[page-number="1"] > .thumbnailPasteButton:first-child'] = first;
+    elements['#thumbnailsView > .thumbnail[page-number="2"] > .thumbnailImageContainer + .thumbnailPasteButton'] =
+      afterTwo;
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("contextmenu", thumbnail(1)));
+    assert.equal(asked[0].pasting, true);
+    assert.equal(asked[0].selected, false, "pasting leaves the selection alone");
+    answer("paste-before");
+    await settle();
+    assert.equal(first.clicks, 1);
+    bridge.thumbnailsView.dispatchEvent(thumbnailEvent("contextmenu", thumbnail(2)));
+    answer("paste-after");
+    await settle();
+    assert.equal(afterTwo.clicks, 1);
+  });
+});
+
 describe("bridge.js text recognition", () => {
   /**
    * @param {string} text
@@ -2517,11 +2795,13 @@ describe("bridge.js text recognition", () => {
     assert.match(BRIDGE, new RegExp(codes.map(([, code, tags]) => `\\["${code}", \\[${tags}\\]\\]`).join(",\\s*")));
   });
 
-  it("recognises only the checked pages", async () => {
+  it("recognises only the pages selected in the thumbnails", async () => {
     const bridge = loadBridge();
     await bridge.load();
     bridge.openDocument({ numPages: 3 });
     bridge.page.document.checkedPages = [3];
+    // Only while the thumbnails show them.
+    bridge.app.viewsManager.visibleView = 1;
     bridge.tesseract.results = [lineOf([word("Drei", [100, 100, 300, 150])])];
     assert.equal(await bridge.run("recognizeText"), true);
     assert.equal(named(bridge.calls, "Tesseract.recognize").length, 1);
