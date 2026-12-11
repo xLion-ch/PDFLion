@@ -237,6 +237,12 @@
   const PICK_RADIUS = 6;
 
   /**
+   * How near a finger must come to a selected editor's box to drag the
+   * selection, in CSS pixels: a fingertip covers more than a pen's.
+   */
+  const GRAB_RADIUS = 16;
+
+  /**
    * A stroke of Pencil's becomes a straight line once the pointer is held
    * this long, in ms, moving at most LINE_HOLD_SLOP CSS pixels, if it's
    * straight enough (isStraight() in geometry.js, with LINE_LIMITS).
@@ -7238,6 +7244,7 @@
     window.addEventListener("keydown", (event) => areaKey(app, event), true);
     const container = document.getElementById("viewerContainer");
     container?.addEventListener("pointerdown", (event) => startAreaPress(app, event), true);
+    followSelectionGrabs(app);
   }
 
   /**
@@ -7373,22 +7380,35 @@
    *   A selected image's handles resize it, and its toolbar is pdf.js's.
    * - the screenshot tool copies the rectangle a drag makes.
    *
-   * A finger kept off the pages by pen-only drawing scrolls instead.
+   * A pen never moves the selection: its drag selects, and its click picks
+   * the editor under it alone. A finger, or a mouse, drags the selection
+   * from anywhere near a selected editor's box (grabbedAt()). A finger kept
+   * off the pages by pen-only drawing does only that, and scrolls elsewhere.
    *
    * @param {any} app
    * @param {PointerEvent} event
    */
   function startAreaPress(app, event) {
-    if (!areaTool || areaDrag || event.button !== 0 || isFingerKeptOff(app, event)) return;
+    if (!areaTool || areaDrag || event.button !== 0) return;
     // The text tool's are followTextBoxes()'.
     if (areaTool === "text") return;
     const ui = uiManager(app);
     const place = placeOf(app, event);
     if (!ui || !place) return;
     if (areaTool === "select" && targetIn(event, ".resizer, .editToolbar")) return;
+    if (isFingerKeptOff(app, event)) {
+      const grabbed = areaTool === "select" ? grabbedAt(app, place) : null;
+      if (!grabbed) return;
+      event.stopPropagation();
+      event.preventDefault();
+      dragSelection(ui, grabbed, event);
+      return;
+    }
     event.stopPropagation();
     event.preventDefault();
-    const picked = areaTool === "select" ? editorAt(app, place) : null;
+    const pen = event.pointerType === "pen";
+    const grabbed = areaTool === "select" && !pen ? grabbedAt(app, place) : null;
+    const picked = areaTool === "select" ? (grabbed ?? editorAt(app, place)) : null;
     if (areaTool === "select" && returnTool && !picked && !addsToSelection(event)) {
       // It lets go of what was pasted: back to the tool that was on, which
       // the screenshot tool takes the press in at once.
@@ -7398,8 +7418,58 @@
       logAction("Tool", "back after paste");
       if (areaTool !== "screenshot") return;
     }
-    if (picked) dragSelection(ui, picked, event);
-    else drawMarquee(app, event);
+    if (picked && (!pen || addsToSelection(event))) dragSelection(ui, picked, event);
+    else drawMarquee(app, event, picked);
+  }
+
+  /**
+   * @param {any} app
+   * @param {{ pageIndex: number, point: number[], scale: number }} place
+   * @returns {any} the topmost selected editor on the page whose box comes
+   *   within GRAB_RADIUS of the place, from which a finger drags the
+   *   selection, or null
+   */
+  function grabbedAt(app, { pageIndex, point, scale }) {
+    const radius = GRAB_RADIUS / scale;
+    return (
+      selectableEditors(app, pageIndex)
+        .reverse()
+        .find((editor) => {
+          if (!editor.isSelected) return false;
+          const rect = editor.getPDFRect?.();
+          if (!rect) return false;
+          const [x1, y1, x2, y2] = rect;
+          const box = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+          return overlaps(box, [point[0], point[1], point[0], point[1]], radius);
+        }) ?? null
+    );
+  }
+
+  /**
+   * Keeps a finger that drags the selection from scrolling the pages, which
+   * pen-only drawing lets fingers do in the select tool: its touchstart's
+   * default is prevented, as followPen() prevents a pen's.
+   *
+   * @param {any} app
+   */
+  function followSelectionGrabs(app) {
+    window.addEventListener(
+      "touchstart",
+      (event) => {
+        if (areaTool !== "select" || !penOnly || !event.cancelable) return;
+        if (event.touches.length !== 1) return;
+        const [touch] = event.changedTouches;
+        // Touch.touchType is Safari's, which has a pen's touches as `stylus`.
+        if (!touch || /** @type {any} */ (touch).touchType === "stylus") return;
+        const place = placeOf(app, {
+          target: event.target,
+          clientX: touch.clientX,
+          clientY: touch.clientY,
+        });
+        if (place && grabbedAt(app, place)) event.preventDefault();
+      },
+      { capture: true, passive: false },
+    );
   }
 
   /**
@@ -7598,19 +7668,21 @@
   /**
    * Draws the rectangle a drag makes on the page it started on. The select
    * tool then selects what's in it, adding to the selection with Shift or ⌘,
-   * and a click clears the selection. The screenshot tool copies it.
+   * and a click clears the selection, or selects the editor it's on alone.
+   * The screenshot tool copies it.
    *
    * @param {any} app
    * @param {PointerEvent} down
+   * @param {any} [picked] the editor the press is on, for a pen's
    */
-  function drawMarquee(app, down) {
+  function drawMarquee(app, down, picked = null) {
     const page = /** @type {HTMLElement | null} */ (targetIn(down, PAGE));
     const ui = uiManager(app);
     const box = marquee;
     if (!page || !ui || !box) return;
     const tool = areaTool;
     if (tool === "select" && selectSettings.mode === "freeform") {
-      drawLasso(app, page, down);
+      drawLasso(app, page, down, picked);
       return;
     }
     const bounds = page.getBoundingClientRect();
@@ -7633,6 +7705,7 @@
         if (tool === "select") {
           if (!addsToSelection(down)) commitDrawing(ui);
           if (big) selectInRectangle(app, page, start, end);
+          else if (picked) ui.toggleSelected(picked);
         } else if (big) {
           copyScreenshot(app, page, start, end);
         }
@@ -7644,13 +7717,14 @@
    * Draws the shape a freeform selection's drag makes by hand, on the page it
    * started on, closed from its end back to its start, and then selects what
    * it reaches, adding to the selection with Shift or ⌘. A click clears the
-   * selection, as the rectangle's does.
+   * selection, or selects the editor it's on alone, as the rectangle's does.
    *
    * @param {any} app
    * @param {HTMLElement} page
    * @param {PointerEvent} down
+   * @param {any} [picked] the editor the press is on, for a pen's
    */
-  function drawLasso(app, page, down) {
+  function drawLasso(app, page, down, picked = null) {
     const ui = uiManager(app);
     const shape = lasso ?? addLasso();
     const path = shape?.firstElementChild;
@@ -7690,6 +7764,7 @@
         if (!addsToSelection(down)) commitDrawing(ui);
         const big = Math.hypot(right - left, bottom - top) >= CLICK_SLOP;
         if (big && points.length >= 6) selectInShape(app, page, points);
+        else if (picked) ui.toggleSelected(picked);
       },
     });
   }

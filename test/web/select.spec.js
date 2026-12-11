@@ -13,7 +13,7 @@ import {
   openFromHome,
   test,
 } from "./pdflion.js";
-import { FIRST_PAGE, dispatch } from "./input.js";
+import { FIRST_PAGE, dispatch, fingerDrag } from "./input.js";
 
 /** @typedef {import("./pdflion.js").Frame} Frame */
 
@@ -494,4 +494,84 @@ test("with pen-only drawing on, fingers select, copy and type nothing, as with n
     drag.map((event) => ({ ...event, ...pen })),
   );
   await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
+});
+
+/**
+ * @param {Frame} frame
+ * @param {number[]} point a place in the window
+ * @returns {Promise<[number, number]>} it as shares of the first page's part
+ *   in view, as dispatch() takes them
+ */
+const shareOf = (frame, [x, y]) =>
+  frame.locator(FIRST_PAGE).evaluate((element, [x, y]) => {
+    const view = /** @type {Element} */ (element.closest("#viewerContainer")).getBoundingClientRect();
+    const all = element.getBoundingClientRect();
+    const left = Math.max(all.left, view.left, 0);
+    const top = Math.max(all.top, view.top, 0);
+    const width = Math.min(all.right, view.right, innerWidth) - left;
+    const height = Math.min(all.bottom, view.bottom, innerHeight) - top;
+    return /** @type {[number, number]} */ ([(x - left) / width, (y - top) / height]);
+  }, [x, y]);
+
+test("with pen-only drawing on, a finger drags what's selected, and a pen selects without moving it", async ({
+  page,
+}) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#secondaryToolbarToggleButton").click();
+  await frame.locator("#pdflionSecondaryPenOnly").click();
+  await expect(frame.locator("#outerContainer")).toHaveClass(/pdflionPenOnly/);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [{ middle }] = await editors(frame);
+  const at = await shareOf(frame, middle);
+
+  // A pen's tap picks the drawing.
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 41 };
+  await dispatch(frame, FIRST_PAGE, [
+    { ...pen, type: "pointerdown", at },
+    { ...pen, type: "pointerup", at },
+  ]);
+  await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
+
+  // A pen's drag from it selects, and moves nothing.
+  const below = await shareOf(frame, [middle[0] + 60, middle[1] + 80]);
+  await dispatch(frame, FIRST_PAGE, [
+    { ...pen, type: "pointerdown", at },
+    { ...pen, type: "pointermove", at: [(at[0] + below[0]) / 2, (at[1] + below[1]) / 2] },
+    { ...pen, type: "pointermove", at: below },
+    { ...pen, type: "pointerup", at: below },
+  ]);
+  await frame.waitForTimeout(300);
+  let [editor] = await editors(frame);
+  expect(editor.selected).toBe(true);
+  expect(editor.middle[0]).toBeCloseTo(middle[0], 0);
+  expect(editor.middle[1]).toBeCloseTo(middle[1], 0);
+
+  // A finger beside it drags it, and doesn't scroll.
+  const beside = await shareOf(frame, [middle[0], middle[1] + 10]);
+  const to = await shareOf(frame, [middle[0] + 40, middle[1] + 70]);
+  const dispatched = await fingerDrag(frame, [
+    beside,
+    [(beside[0] + to[0]) / 2, (beside[1] + to[1]) / 2],
+    to,
+  ]);
+  expect(dispatched.find(({ type }) => type === "touchstart")?.cancelled).toBe(true);
+  await expect.poll(async () => (await editors(frame))[0].middle[1]).toBeGreaterThan(middle[1] + 50);
+  [editor] = await editors(frame);
+  expect(editor.middle[0]).toBeGreaterThan(middle[0] + 30);
+  expect(editor.selected).toBe(true);
+
+  // Far from it, a finger scrolls and moves nothing.
+  const moved = editor.middle;
+  const far = await fingerDrag(frame, [
+    [0.8, 0.9],
+    [0.7, 0.7],
+    [0.6, 0.5],
+  ]);
+  expect(far.find(({ type }) => type === "touchstart")?.cancelled).toBe(false);
+  [editor] = await editors(frame);
+  expect(editor.middle).toEqual(moved);
 });
