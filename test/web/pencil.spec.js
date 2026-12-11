@@ -202,6 +202,58 @@ test("the pages stay where they are as each stroke ends, on a page taller than t
   }
 });
 
+test("a stroke takes each coalesced sample once, when a move repeats those of the move before", async ({
+  page,
+}) => {
+  const frame = await openPaper(page);
+  await frame.locator("#editorInkButton").tap();
+  await frame.waitForFunction(() =>
+    document.querySelector('.page[data-page-number="1"] .annotationEditorLayer.inkEditing'),
+  );
+  // A pen moving right, in moves of three samples each, which also repeat the
+  // move before's, as Safari's did on an iPad with a busy page.
+  await frame.evaluate(() => {
+    const layer = /** @type {HTMLElement} */ (
+      document.querySelector('.page[data-page-number="1"] .annotationEditorLayer')
+    );
+    const box = layer.getBoundingClientRect();
+    const y = box.top + box.height * 0.4;
+    /** @param {string} type @param {number} x @param {PointerEvent[]} [coalescedEvents] */
+    const pen = (type, x, coalescedEvents) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: box.left + box.width * x,
+        clientY: y,
+        pointerId: 2,
+        pointerType: "pen",
+        isPrimary: true,
+        button: type === "pointermove" ? -1 : 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        pressure: type === "pointerup" ? 0 : 0.5,
+        coalescedEvents,
+      });
+    layer.dispatchEvent(pen("pointerdown", 0.05));
+    /** @type {PointerEvent[]} */
+    let before = [];
+    for (let move = 0; move < 5; move++) {
+      const samples = [1, 2, 3].map((i) => pen("pointermove", 0.05 + 0.02 * (3 * move + i)));
+      layer.dispatchEvent(pen("pointermove", 0.05 + 0.02 * (3 * move + 3), [...before, ...samples]));
+      before = samples;
+    }
+    layer.dispatchEvent(pen("pointerup", 0.35));
+  });
+  await expect.poll(async () => (await drawings(frame)).length).toBe(1);
+  const xs = await frame.evaluate(() => {
+    const [editor] = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0);
+    const [points] = editor.serialize(true).paths.points;
+    return Array.from(points).filter((_, i) => i % 2 === 0);
+  });
+  // Rightwards all the way, never back to a sample it had.
+  expect(xs.length).toBeGreaterThan(10);
+  for (let i = 1; i < xs.length; i++) expect(xs[i]).toBeGreaterThan(xs[i - 1]);
+});
+
 test("a pen stroke held still at its end becomes a straight line, whose end the pen drags", async ({
   page,
 }) => {

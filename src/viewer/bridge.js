@@ -1323,6 +1323,7 @@
 
   keepCombinedSignals();
   focusEditorsInPlace();
+  coalesceOnlyNewSamples();
 
   // The page gets key events before the native menu, on macOS and Windows
   // alike, and the menu only gets the ones the page leaves unhandled.
@@ -1391,6 +1392,69 @@
         this.closest?.(".annotationEditorLayer") &&
         !this.closest(".freeTextEditor");
       return focus.call(this, inPlace ? { ...options, preventScroll: true } : options);
+    };
+  }
+
+  /**
+   * Gives each pointermove's coalesced samples only once. pdf.js draws a
+   * stroke from every sample of getCoalescedEvents() (_drawMove() in
+   * src/display/editor/draw.js), but Safari on an iPad gives a pointermove
+   * samples an earlier one already gave, in batches the larger the busier
+   * the page: a stroke went back to where it was a moment before and along
+   * the same way again, which showed as a second line beside the first once
+   * pdf.js smoothed it. So a pointer's samples go to pdf.js only if they're
+   * newer than the last one given, or as new but elsewhere, since samples
+   * may share a millisecond. With none left, pdf.js takes the event's own
+   * point, which is the last sample's, and too close to add.
+   */
+  function coalesceOnlyNewSamples() {
+    const prototype = globalThis.PointerEvent?.prototype;
+    const { getCoalescedEvents } = prototype ?? {};
+    if (typeof getCoalescedEvents !== "function") return;
+    /**
+     * Each pointer's newest samples given: their timeStamp, and where each
+     * of that time was.
+     * @type {Map<number, { time: number, places: Set<string> }>}
+     */
+    const newest = new Map();
+    /** @type {WeakMap<PointerEvent, PointerEvent[]>} */
+    const given = new WeakMap();
+    /** Samples left out since the stroke started, for the action log. */
+    let repeated = 0;
+    window.addEventListener(
+      "pointerdown",
+      ({ pointerId, timeStamp, clientX, clientY }) => {
+        newest.set(pointerId, { time: timeStamp, places: new Set([`${clientX},${clientY}`]) });
+        repeated = 0;
+      },
+      true,
+    );
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(type, (event) => {
+        newest.delete(/** @type {PointerEvent} */ (event).pointerId);
+        if (repeated) logAction("Pencil", `${repeated} repeated samples left out`);
+        repeated = 0;
+      });
+    }
+    prototype.getCoalescedEvents = function () {
+      const known = given.get(this);
+      if (known) return known;
+      const samples = getCoalescedEvents.call(this);
+      const last = newest.get(this.pointerId);
+      if (!last) return samples;
+      const fresh = samples.filter(({ timeStamp, clientX, clientY }) => {
+        const place = `${clientX},${clientY}`;
+        if (timeStamp < last.time || (timeStamp === last.time && last.places.has(place))) return false;
+        if (timeStamp > last.time) {
+          last.time = timeStamp;
+          last.places.clear();
+        }
+        last.places.add(place);
+        return true;
+      });
+      repeated += samples.length - fresh.length;
+      given.set(this, fresh);
+      return fresh;
     };
   }
 
