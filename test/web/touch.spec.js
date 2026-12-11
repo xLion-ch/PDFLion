@@ -356,6 +356,62 @@ test("a long press on a Home card or a tab opens its menu", async ({ page }) => 
   await expect.poll(() => menuItems(page)).toEqual(["Close Tab", "Close Other Tabs", "Share…"]);
 });
 
+test("Select mode toggles pages with taps, and a long press opens the thumbnails' menu", async ({ page }) => {
+  const frame = await openPaper(page);
+  await frame.locator("#viewsManagerToggleButton").tap();
+  const thumbnail = (/** @type {number} */ number) =>
+    `#thumbnailsView .thumbnail[page-number="${number}"] > .thumbnailImageContainer`;
+  /** @returns {Promise<number[]>} the pages selected */
+  const selected = () =>
+    frame.evaluate(() =>
+      [...document.querySelectorAll("#thumbnailsView > .thumbnail > input:checked")].map((input) =>
+        Number(input.parentElement?.getAttribute("page-number")),
+      ),
+    );
+  await expect(frame.locator(thumbnail(2))).toBeVisible();
+
+  // A tap selects the page alone.
+  await frame.locator(thumbnail(2)).tap();
+  await expect.poll(selected).toEqual([2]);
+  const select = frame.locator("#pdflionSelectPages");
+  await expect(select).toHaveText("Select");
+  await select.tap();
+  await expect(select).toHaveText("Done");
+  await expect(frame.locator("#outerContainer")).toHaveClass(/pdflionSelectingPages/);
+  await frame.locator(thumbnail(1)).tap();
+  await expect.poll(selected).toEqual([1, 2]);
+  await frame.locator(thumbnail(2)).tap();
+  await expect.poll(selected).toEqual([1]);
+  await select.tap();
+  await expect(frame.locator("#outerContainer")).not.toHaveClass(/pdflionSelectingPages/);
+
+  // The page's own menu, on the page pressed, selected alone.
+  await frame.locator(thumbnail(2)).scrollIntoViewIfNeeded();
+  await longPress(frame, thumbnail(2));
+  const menu = frame.locator("#pdflionPageMenu");
+  await expect(menu).toBeVisible();
+  await expect.poll(selected).toEqual([2]);
+  await expect(menu.locator("button:visible")).toHaveText([
+    "Cut",
+    "Copy",
+    "Paste Before",
+    "Paste After",
+    "Delete",
+    "Rotate Left",
+    "Rotate Right",
+    "Insert Page",
+    "Recognise Text",
+    "Export Pages…",
+    "Select All",
+    "Select Pages",
+  ]);
+  await menu.getByRole("menuitem", { name: "Insert Page" }).tap();
+  await expect(menu.locator("#pdflionThumbnailMenuBackgrounds")).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Select Pages" }).tap();
+  await expect(menu).toHaveCount(0);
+  await expect(frame.locator("#outerContainer")).toHaveClass(/pdflionSelectingPages/);
+});
+
 test("a pinch or a double tap on the toolbar, the strip or Home zooms nothing", async ({
   page,
 }) => {

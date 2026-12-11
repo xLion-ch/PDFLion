@@ -348,7 +348,12 @@
   const THUMBNAILS = "#thumbnailsView";
   const THUMBNAIL_IMAGE = `${THUMBNAILS} > .thumbnail > .thumbnailImageContainer`;
   const CURRENT_THUMBNAIL = `${THUMBNAIL_IMAGE}[aria-current="page"]`;
-  const CHECKED_THUMBNAIL = `${THUMBNAILS} > .thumbnail > input:checked`;
+  const THUMBNAIL_CHECKBOX = `${THUMBNAILS} > .thumbnail > input`;
+  const CHECKED_THUMBNAIL = `${THUMBNAIL_CHECKBOX}:checked`;
+  /** While pdf.js waits for the pages copied or cut to be pasted. */
+  const PASTING_PAGES = `${THUMBNAILS}.pasteMode`;
+  /** How soon a second click or tap on a thumbnail opens it from the overview, in ms. */
+  const DOUBLE_TAP_TIME = 500;
   /** While pdf.js drags pages, which Esc cancels. */
   const DRAGGING_PAGES = `${THUMBNAILS}.isDragging`;
   /** The Manage menu's items that change pages. Export selected doesn't. */
@@ -593,6 +598,33 @@
 
   /** @type {HTMLButtonElement | null} the toolbar's Page Overview button */
   let overviewButton = null;
+
+  /** Whether taps on the thumbnails add pages to the selection: see showSelectingPages(). */
+  let selectingPages = false;
+
+  /** Whether selectPages() is clicking pdf.js's checkboxes. */
+  let checkingPages = false;
+
+  /** The page a ⇧-click in the thumbnails selects from, or 0. */
+  let selectionAnchor = 0;
+
+  /** The last click on a thumbnail, by its page and time, for a double click or tap. */
+  let lastThumbnailTap = { number: 0, time: 0 };
+
+  /** @type {HTMLButtonElement | null} the thumbnails' Select button, for touch */
+  let selectPagesButton = null;
+
+  /**
+   * @typedef {object} ThumbnailMenuOptions what the thumbnails' menu offers
+   * @property {boolean} selected whether pages are selected, for Copy and
+   *   Export Pages…
+   * @property {boolean} deletable whether some pages are, but not all, for
+   *   Cut and Delete
+   * @property {boolean} pasting whether pdf.js waits to paste pages, for
+   *   Paste Before and After, and not the rest
+   * @property {boolean} changeable whether the pages can change now
+   * @property {boolean} selectMode whether to offer Select Pages, for touch
+   */
 
   /**
    * @typedef {object} EraserSettings as main keeps them for every tab
@@ -1433,7 +1465,9 @@
         if (command !== "actionLog") logAction("Command", command);
         return COMMANDS[command](app);
       });
-      // After pdf.js's own listeners, which come with the views manager.
+      // After pdf.js's own listeners, which come with the views manager, and
+      // before the overview's, whose Esc comes after the selection's.
+      followThumbnails(app);
       followOverview(app);
       // After the overview's, whose Esc comes first.
       followEraser(app);
@@ -3026,8 +3060,8 @@
 
   /**
    * Recognises the text of scanned pages, and adds it to them as invisible
-   * text, which Find, selecting and copying then reach: the pages checked in
-   * the thumbnails, or else every page, of which those without any text
+   * text, which Find, selecting and copying then reach: the pages selected in
+   * the thumbnails, while they show, or else every page, of which those without any text
    * already. Each is rendered at OCR_DPI, and Tesseract.js reads it in a
    * worker, in the language chosen, or in the user's and English. The
    * text goes into the pages' content as an incremental update, as Insert
@@ -3038,15 +3072,18 @@
    *
    * @param {any} app
    * @param {string} choice OCR_AUTOMATIC, or one of OCR_LANGUAGES' codes
+   * @param {boolean} [fromThumbnails] whether the thumbnails' menu asked,
+   *   rather than a menu that takes the pages selected only while the
+   *   thumbnails show them
    * @returns {Promise<boolean>} whether text was added
    */
-  function recognizeText(app, choice) {
+  function recognizeText(app, choice, fromThumbnails = false) {
     logAction("Recognize text", choice);
     rememberOcrLanguage(choice);
     const languages = choice === OCR_AUTOMATIC ? automaticLanguages() : [choice];
     return runPageChange(app, async () => {
       const { pdfDocument } = app;
-      const checked = checkedPages();
+      const checked = fromThumbnails || thumbnailsShown(app) ? checkedPages() : [];
       const numbers =
         checked.length > 0 ? checked : Array.from({ length: app.pdfViewer.pagesCount }, (_, i) => i + 1);
       const order = pageOrder(app);
@@ -4380,7 +4417,8 @@
 
   /**
    * Adds PDFLion's own page tools to the views manager's header, before
-   * pdf.js's Add file: Rotate Pages Left and Right, and Insert Page.
+   * pdf.js's Add file: Rotate Pages Left and Right, Insert Page, and Select,
+   * for touch.
    * overrides.css shows them with Add file, in the sidebar's thumbnails and
    * the overview, and not for a locked document.
    *
@@ -4402,7 +4440,11 @@
     );
     const buttons = [rotateLeft, rotateRight, insert.button];
     for (const button of buttons) button.disabled = true;
-    tools.append(rotateLeft, rotateRight, insert.container);
+    // Not a page change, so not among the buttons.
+    selectPagesButton = makeButton("pdflionSelectPages", "viewsManagerButton", t("selectPages"));
+    selectPagesButton.setAttribute("aria-pressed", "false");
+    selectPagesButton.addEventListener("click", () => showSelectingPages(!selectingPages));
+    tools.append(rotateLeft, rotateRight, insert.container, selectPagesButton);
     addFile.before(tools);
     return buttons;
   }
@@ -4527,7 +4569,8 @@
    * - the document stays where it was behind the overview
    * - Esc closes it, unless pdf.js's own Esc did something: closing a menu
    *   or the find bar, or cancelling a drag of pages
-   * - a double-click on a page closes it, showing that page
+   * - a double click or tap on a page, or Enter, closes it, showing that
+   *   page (followThumbnails())
    * - the window resizing moves the thumbnails
    *
    * @param {any} app
@@ -4572,19 +4615,6 @@
       closeOverview(app);
       event.preventDefault();
     });
-    // A click on a page opens it, once pdf.js has gone to it from the
-    // thumbnails' own listener, which stops the click. pdf.js stops the click
-    // that ends a drag of pages on window, before it reaches the thumbnails.
-    document.querySelector(THUMBNAILS)?.addEventListener(
-      "click",
-      (event) => {
-        if (!overview || !targetIn(event, THUMBNAIL_IMAGE)) return;
-        setTimeout(() => {
-          if (overview) closeOverview(app);
-        }, 0);
-      },
-      true,
-    );
     window.addEventListener("resize", () => {
       if (overview) relayoutThumbnails(app);
     });
@@ -4620,6 +4650,428 @@
       `${THUMBNAILS} > .thumbnail[page-number="${number}"] > input`,
     );
     if (checkbox && !checkbox.checked) checkbox.click();
+  }
+
+  /**
+   * @param {any} app
+   * @returns {boolean} whether the thumbnails show, in the sidebar or the
+   *   overview, so that the pages selected there are the ones meant
+   */
+  function thumbnailsShown(app) {
+    const { viewsManager } = app;
+    return overview || (!!viewsManager?.isOpen && viewsManager.visibleView === SIDEBAR_THUMBS);
+  }
+
+  /**
+   * @param {Event} event
+   * @returns {number} the page whose thumbnail the event is on, or 0
+   */
+  function thumbnailPageAt(event) {
+    const number = Number(targetIn(event, THUMBNAIL_IMAGE)?.getAttribute("page-number"));
+    return Number.isInteger(number) && number > 0 ? number : 0;
+  }
+
+  /** @returns {HTMLInputElement[]} pdf.js's checkboxes, in the thumbnails' order */
+  function thumbnailCheckboxes() {
+    return /** @type {HTMLInputElement[]} */ ([...document.querySelectorAll(THUMBNAIL_CHECKBOX)]);
+  }
+
+  /** @returns {boolean} whether pdf.js waits for the pages copied or cut to be pasted */
+  function pastingPages() {
+    return document.querySelector(PASTING_PAGES) !== null;
+  }
+
+  /**
+   * @param {any} app
+   * @returns {boolean} whether the thumbnails' selection can change: pdf.js's
+   *   page tools are on, for a document that isn't locked, and it neither
+   *   pastes nor drags pages, which a change of selection would end
+   */
+  function canSelectPages(app) {
+    return (
+      !locked &&
+      !!app.pdfDocument &&
+      thumbnailCheckboxes().length > 0 &&
+      !pastingPages() &&
+      document.querySelector(DRAGGING_PAGES) === null
+    );
+  }
+
+  /**
+   * Selects exactly these pages, and no others, through pdf.js's own
+   * checkboxes, which overrides.css hides: a click on each that differs, as
+   * checkThumbnail() does, so that pdf.js selects the page too.
+   *
+   * @param {Iterable<number>} numbers
+   */
+  function selectPages(numbers) {
+    const chosen = new Set(numbers);
+    checkingPages = true;
+    try {
+      for (const checkbox of thumbnailCheckboxes()) {
+        const number = Number(checkbox.parentElement?.getAttribute("page-number"));
+        if (checkbox.checked !== chosen.has(number)) checkbox.click();
+      }
+    } finally {
+      checkingPages = false;
+    }
+  }
+
+  /**
+   * @param {MouseEvent | KeyboardEvent} event
+   * @returns {boolean} whether ⌘ is held, on Apple's systems, or Ctrl
+   *   elsewhere
+   */
+  function commandKeyHeld(event) {
+    const apple = usesCommandKey || /Mac|iPhone|iPad/.test(navigator.platform ?? "");
+    return apple ? event.metaKey : event.ctrlKey;
+  }
+
+  /**
+   * @param {number} from
+   * @param {number} to
+   * @returns {number[]} the pages from one to the other, both included
+   */
+  function pageRange(from, to) {
+    const [first, last] = from < to ? [from, to] : [to, from];
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  }
+
+  /**
+   * Selects pages in the thumbnails as Preview and Finder do, with pdf.js's
+   * selection, whose checkboxes overrides.css hides:
+   * - a click selects the page alone, and in the sidebar goes to it, as
+   *   before. In the overview, it only selects, and a double click or tap,
+   *   or Enter, opens the page.
+   * - ⇧ selects the pages from the last clicked to this one, and ⌘ (Ctrl)
+   *   adds the page or takes it out
+   * - a mouse selects as it presses, so that a drag moves the page pressed,
+   *   alone, unless it's selected. A finger or a pen may scroll, so they
+   *   select with the click.
+   * - in Select mode, for touch, a tap adds the page or takes it out
+   * - a click beside the pages, and Esc, clear the selection, and ⌘A selects
+   *   every page while the thumbnails have the focus or the overview is open
+   * - a right click or a long press opens the thumbnails' menu
+   *
+   * pdf.js stops the click that ends a drag of pages on window, before it
+   * gets here. A document whose pages can't change, and pdf.js waiting to
+   * paste, keep the selection as it is, and a click goes to the page, as
+   * it did. In the overview, that also opens it.
+   *
+   * @param {any} app
+   */
+  function followThumbnails(app) {
+    const thumbnails = document.querySelector(THUMBNAILS);
+    const content = document.getElementById("viewsManagerContent");
+    if (!thumbnails || !content) return;
+    // Before pdf.js's own listeners on the thumbnails, which bubble.
+    thumbnails.addEventListener(
+      "pointerdown",
+      (event) => {
+        const press = /** @type {PointerEvent} */ (event);
+        if (press.pointerType !== "mouse" || press.button !== 0 || selectingPages) return;
+        if (press.shiftKey || commandKeyHeld(press)) return;
+        const number = thumbnailPageAt(press);
+        if (!number || !canSelectPages(app) || checkedPages().includes(number)) return;
+        selectPages([number]);
+        selectionAnchor = number;
+      },
+      true,
+    );
+    thumbnails.addEventListener(
+      "click",
+      (event) => onThumbnailClick(app, /** @type {MouseEvent} */ (event)),
+      true,
+    );
+    thumbnails.addEventListener(
+      "keydown",
+      (event) => {
+        const { key } = /** @type {KeyboardEvent} */ (event);
+        if (!overview || (key !== "Enter" && key !== " ") || !targetIn(event, THUMBNAIL_IMAGE)) return;
+        // Once pdf.js has gone to the page.
+        setTimeout(() => {
+          if (overview) closeOverview(app);
+        }, 0);
+      },
+      true,
+    );
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "a" || !commandKeyHeld(event) || event.altKey || event.shiftKey) return;
+        if (targetIn(event, "input, textarea, select, [contenteditable]")) return;
+        const focused = document.getElementById("viewsManager")?.contains(document.activeElement);
+        if ((!overview && !focused) || !canSelectPages(app)) return;
+        selectPages(pageRange(1, thumbnailCheckboxes().length));
+        // Neither pdf.js's editors nor the native menu's Select All.
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      },
+      true,
+    );
+    // After pdf.js's own listener, which prevents the default of what it
+    // handles, and before the overview's, which this one's comes before.
+    window.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const focused = document.getElementById("viewsManager")?.contains(document.activeElement);
+      if ((!overview && !focused) || !canSelectPages(app)) return;
+      if (checkedPages().length > 0) selectPages([]);
+      else if (selectingPages) showSelectingPages(false);
+      else return;
+      event.preventDefault();
+    });
+    thumbnails.addEventListener("contextmenu", (event) =>
+      openThumbnailMenu(app, /** @type {MouseEvent} */ (event)),
+    );
+    addLongPress(content, undefined, (down) => !locked && thumbnailPageAt(down) > 0);
+    // Select mode lasts while the thumbnails show, for one document.
+    app.eventBus.on("sidebarviewchanged", () => {
+      if (selectingPages && !thumbnailsShown(app)) showSelectingPages(false);
+    });
+    app.eventBus.on("documentinit", () => {
+      selectionAnchor = 0;
+      if (selectingPages && !reopening) showSelectingPages(false);
+    });
+  }
+
+  /**
+   * @param {any} app
+   * @param {MouseEvent} event a click in the thumbnails: see followThumbnails()
+   */
+  function onThumbnailClick(app, event) {
+    const number = thumbnailPageAt(event);
+    if (!number) {
+      // Beside the pages, rather than on a checkbox or a paste button.
+      const beside = /** @type {any} */ (event.target)?.matches?.(`${THUMBNAILS}, ${THUMBNAILS} > .thumbnail`);
+      if (beside && !selectingPages && canSelectPages(app)) selectPages([]);
+      return;
+    }
+    const tap = lastThumbnailTap;
+    const twice = tap.number === number && event.timeStamp - tap.time < DOUBLE_TAP_TIME;
+    lastThumbnailTap = { number, time: twice ? 0 : event.timeStamp };
+    if (!canSelectPages(app)) {
+      // pdf.js goes to the page, and a locked document's overview opens it.
+      if (overview && !pastingPages()) {
+        setTimeout(() => {
+          if (overview) closeOverview(app);
+        }, 0);
+      }
+      return;
+    }
+    const checked = checkedPages();
+    const toggles = selectingPages || commandKeyHeld(event);
+    if (toggles || (event.shiftKey && selectionAnchor > 0)) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (!toggles) selectPages(pageRange(selectionAnchor, number));
+      else {
+        selectPages(checked.includes(number) ? checked.filter((page) => page !== number) : [...checked, number]);
+        selectionAnchor = number;
+      }
+      return;
+    }
+    selectPages([number]);
+    selectionAnchor = number;
+    if (!overview) return;
+    // pdf.js would go to the page.
+    event.stopPropagation();
+    event.preventDefault();
+    if (twice) openFromOverview(app, number);
+  }
+
+  /**
+   * Shows a page, and closes the overview.
+   *
+   * @param {any} app
+   * @param {number} number
+   */
+  function openFromOverview(app, number) {
+    app.page = number;
+    closeOverview(app);
+  }
+
+  /**
+   * Starts or ends Select mode, in which a tap on a thumbnail adds the page
+   * to the selection or takes it out, as in the Files app, rather than going
+   * to it. overrides.css shows a check on each thumbnail meanwhile, and the
+   * header's Select button, which shows Done, only for touch.
+   *
+   * @param {boolean} on
+   */
+  function showSelectingPages(on) {
+    selectingPages = on;
+    document.getElementById("outerContainer")?.classList.toggle("pdflionSelectingPages", on);
+    if (!selectPagesButton) return;
+    const label = t(on ? "selectPagesDone" : "selectPages");
+    selectPagesButton.title = label;
+    /** @type {HTMLElement} */ (selectPagesButton.firstElementChild).textContent = label;
+    selectPagesButton.setAttribute("aria-pressed", String(on));
+  }
+
+  /**
+   * Opens the thumbnails' menu where a contextmenu event is, on a page's
+   * thumbnail: Cut, Copy, Paste Before and After, Delete, Rotate Left and
+   * Right, Insert Page with the backgrounds, Recognise Text, Export Pages…,
+   * Select All, and for touch Select Pages. A page that isn't selected is
+   * selected alone first, as in Finder, or added in Select mode. The
+   * desktop's host shows it natively, and the web app's page has its own.
+   *
+   * @param {any} app
+   * @param {MouseEvent} event
+   */
+  function openThumbnailMenu(app, event) {
+    const number = thumbnailPageAt(event);
+    if (!number || locked || !app.pdfDocument) return;
+    event.preventDefault();
+    const pasting = pastingPages();
+    if (canSelectPages(app)) {
+      const checked = checkedPages();
+      if (!checked.includes(number)) {
+        selectPages(selectingPages ? [...checked, number] : [number]);
+        selectionAnchor = number;
+      }
+    }
+    const selected = checkedPages().length;
+    /** @type {ThumbnailMenuOptions} */
+    const options = {
+      selected: selected > 0,
+      deletable: selected > 0 && selected < thumbnailCheckboxes().length,
+      pasting,
+      changeable: !busy,
+      // A long press dispatches the event itself (addLongPress()).
+      selectMode: !selectingPages && (!event.isTrusted || !!window.matchMedia?.("(pointer: coarse)").matches),
+    };
+    logAction("Page thumbnails' menu", `${selected} selected`);
+    if (typeof window.pdflion.showThumbnailMenu === "function") {
+      window.pdflion
+        .showThumbnailMenu(options)
+        .then((/** @type {unknown} */ choice) => {
+          if (typeof choice === "string") runThumbnailChoice(app, choice, number);
+        })
+        .catch((/** @type {unknown} */ error) => console.warn("Couldn't show the thumbnails' menu:", error));
+    } else showOwnThumbnailMenu(app, event, options, number);
+  }
+
+  /**
+   * Carries out what was chosen in the thumbnails' menu, through pdf.js's
+   * own Manage menu and paste buttons, so that guardPageTools() asks first
+   * as for those, and PDFLion's page tools.
+   *
+   * @param {any} app
+   * @param {string} choice one of THUMBNAIL_CHOICES, or `insert-` and a
+   *   background
+   * @param {number} number the page the menu opened on
+   */
+  function runThumbnailChoice(app, choice, number) {
+    logAction("Page thumbnails' menu", choice);
+    /** @param {string} selector */
+    const click = (selector) => /** @type {HTMLElement | null} */ (document.querySelector(selector))?.click();
+    /** @param {number} after the page to paste after, or 0 to paste first */
+    const pasteAfter = (after) =>
+      click(
+        after === 0
+          ? `${THUMBNAILS} > .thumbnail[page-number="1"] > .thumbnailPasteButton:first-child`
+          : `${THUMBNAILS} > .thumbnail[page-number="${after}"] > .thumbnailImageContainer + .thumbnailPasteButton`,
+      );
+    const background = choice.startsWith("insert-") ? choice.slice("insert-".length) : null;
+    if (background !== null) {
+      if (PAGE_BACKGROUNDS.some(([name]) => name === background)) void insertPage(app, background, true);
+      return;
+    }
+    switch (choice) {
+      case "cut":
+        return click("#viewsManagerStatusActionCut");
+      case "copy":
+        return click("#viewsManagerStatusActionCopy");
+      case "paste-before":
+        return pasteAfter(number - 1);
+      case "paste-after":
+        return pasteAfter(number);
+      case "delete":
+        return click("#viewsManagerStatusActionDelete");
+      case "rotate-left":
+        return void rotatePages(app, -90);
+      case "rotate-right":
+        return void rotatePages(app, 90);
+      case "recognize":
+        return void recognizeText(app, lastOcrLanguage(), true);
+      case "export":
+        return click("#viewsManagerStatusActionExport");
+      case "select-all":
+        if (canSelectPages(app)) selectPages(pageRange(1, thumbnailCheckboxes().length));
+        return;
+      case "select-pages":
+        return showSelectingPages(true);
+    }
+  }
+
+  /**
+   * Shows the thumbnails' menu as the page's own, as showOwnPageMenu() does
+   * for the pages: Insert Page shows the backgrounds below it, as items
+   * that open and close under it.
+   *
+   * @param {any} app
+   * @param {{ clientX: number, clientY: number }} at
+   * @param {ThumbnailMenuOptions} options
+   * @param {number} number the page the menu opened on
+   */
+  function showOwnThumbnailMenu(app, at, options, number) {
+    const { selected, deletable, pasting, changeable, selectMode } = options;
+    const changes = changeable && !pasting;
+    /**
+     * @param {string} choice
+     * @param {string} text the native menu's, whose access key goes
+     * @param {boolean} enabled
+     */
+    const item = (choice, text, enabled) =>
+      ownMenuItem(`pdflionThumbnailMenu-${choice}`, plainLabel(t(text)), enabled, () =>
+        runThumbnailChoice(app, choice, number),
+      );
+    const insert = ownMenuItem("pdflionThumbnailMenu-insert", plainLabel(t("menuInsertPage")), changes, () => {}, false);
+    const backgrounds = createElement(
+      "div",
+      { id: "pdflionThumbnailMenuBackgrounds", hidden: true },
+      ...PAGE_BACKGROUNDS.map(([background, text]) => item(`insert-${background}`, text, changes)),
+    );
+    insert.setAttribute("aria-expanded", "false");
+    insert.addEventListener("click", () => {
+      backgrounds.hidden = !backgrounds.hidden;
+      insert.setAttribute("aria-expanded", String(!backgrounds.hidden));
+      // Still in the window, now that it's taller.
+      const menu = document.getElementById("pdflionPageMenu");
+      const box = menu?.getBoundingClientRect();
+      if (menu && box && box.bottom > window.innerHeight) {
+        menu.style.top = `${Math.max(0, window.innerHeight - box.height)}px`;
+      }
+    });
+    const separator = () => createElement("div", { className: "horizontalToolbarSeparator" });
+    showOwnMenu(at, [
+      item("cut", "menuCut", changes && deletable),
+      item("copy", "menuCopy", changes && selected),
+      item("paste-before", "menuPasteBefore", changeable && pasting),
+      item("paste-after", "menuPasteAfter", changeable && pasting),
+      separator(),
+      item("delete", "menuDelete", changes && deletable),
+      separator(),
+      item("rotate-left", "menuRotateLeft", changes),
+      item("rotate-right", "menuRotateRight", changes),
+      insert,
+      backgrounds,
+      separator(),
+      item("recognize", "menuRecognizeText", changes),
+      item("export", "menuExportPages", selected && !pasting),
+      separator(),
+      item("select-all", "menuSelectAll", !pasting),
+      ...(selectMode ? [item("select-pages", "menuSelectPages", !pasting)] : []),
+    ]);
+  }
+
+  /**
+   * @param {string} label a native menu's, with its access key marked by `&`
+   * @returns {string} the label without it, and `&&` as `&`
+   */
+  function plainLabel(label) {
+    return label.replace(/&(&?)/g, "$1");
   }
 
   /**
@@ -7634,27 +8086,8 @@
    * @param {PageMenuOptions} options
    */
   function showOwnPageMenu(app, place, { editors, text, editable }) {
-    closePageMenu();
-    const container = document.getElementById("toolbarContainer");
-    if (!container) return;
-    /**
-     * @param {string} id
-     * @param {string} label
-     * @param {boolean} enabled
-     * @param {() => void} action
-     */
-    const item = (id, label, enabled, action) => {
-      const button = makeButton(id, "toolbarButton labeled", label);
-      button.setAttribute("role", "menuitem");
-      button.tabIndex = -1;
-      button.disabled = !enabled;
-      button.addEventListener("click", () => {
-        closePageMenu();
-        action();
-      });
-      return button;
-    };
-    const items = [
+    const item = ownMenuItem;
+    showOwnMenu(place, [
       item("pdflionPageMenuCut", t("cut"), editors, () => {
         document.execCommand("copy");
         uiManager(app)?.delete();
@@ -7665,22 +8098,57 @@
       item("pdflionPageMenuDelete", t("delete"), editors, () => uiManager(app)?.delete()),
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuAddImage", t("addImage"), editable, () => pickImage(app, place)),
-    ];
+    ]);
+  }
+
+  /**
+   * @param {string} id
+   * @param {string} label
+   * @param {boolean} enabled
+   * @param {() => void} action
+   * @param {boolean} [closes] whether choosing it closes the menu
+   * @returns {HTMLButtonElement} an item of the page's own menu
+   */
+  function ownMenuItem(id, label, enabled, action, closes = true) {
+    const button = makeButton(id, "toolbarButton labeled", label);
+    button.setAttribute("role", "menuitem");
+    button.tabIndex = -1;
+    button.disabled = !enabled;
+    button.addEventListener("click", () => {
+      if (closes) closePageMenu();
+      action();
+    });
+    return button;
+  }
+
+  /**
+   * Shows a menu of the page's own, for the pages or the thumbnails, where a
+   * press was, kept in the window. A press outside it, Esc and the window
+   * losing the focus close it, and the arrow keys go from item to item.
+   *
+   * @param {{ clientX: number, clientY: number }} at
+   * @param {HTMLElement[]} items its items and separators
+   */
+  function showOwnMenu(at, items) {
+    closePageMenu();
+    const container = document.getElementById("toolbarContainer");
+    if (!container) return;
     const menu = createElement(
       "div",
       { id: "pdflionPageMenu", className: "menu" },
       createElement("div", { className: "menuContainer", role: "menu" }, ...items),
     );
     container.append(menu);
-    // Where the press was, kept in the window.
     const { width, height } = menu.getBoundingClientRect();
-    const left = Math.max(0, Math.min(place.clientX, window.innerWidth - width));
-    const top = Math.max(0, Math.min(place.clientY, window.innerHeight - height));
+    const left = Math.max(0, Math.min(at.clientX, window.innerWidth - width));
+    const top = Math.max(0, Math.min(at.clientY, window.innerHeight - height));
     Object.assign(menu.style, { left: `${left}px`, top: `${top}px` });
-    const choices = /** @type {HTMLButtonElement[]} */ (items).filter(
-      (choice) => choice.tagName === "BUTTON" && !choice.disabled,
-    );
-    choices[0]?.focus();
+    /** @returns {HTMLButtonElement[]} the items that can be chosen now, shown and enabled */
+    const choices = () =>
+      /** @type {HTMLButtonElement[]} */ ([...menu.querySelectorAll("button")]).filter(
+        (choice) => !choice.disabled && choice.getClientRects().length > 0,
+      );
+    choices()[0]?.focus();
     const closing = new AbortController();
     const { signal } = closing;
     window.addEventListener(
@@ -7697,8 +8165,9 @@
         const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
         if (event.key === "Escape") closePageMenu();
         else if (step) {
-          const index = choices.indexOf(/** @type {any} */ (document.activeElement));
-          choices.at((index + step) % choices.length)?.focus();
+          const shown = choices();
+          const index = shown.indexOf(/** @type {any} */ (document.activeElement));
+          shown.at((index + step) % shown.length)?.focus();
         } else return;
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -9530,10 +9999,12 @@
       },
       true,
     );
+    // Not the clicks with which selectPages() checks pages, as the
+    // thumbnails' menu opens.
     element.addEventListener(
       "click",
       (event) => {
-        if (!opened) return;
+        if (!opened || checkingPages) return;
         opened = false;
         event.preventDefault();
         event.stopImmediatePropagation();

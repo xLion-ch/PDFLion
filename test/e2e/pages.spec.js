@@ -476,13 +476,129 @@ test("pages moved in the thumbnails are saved in their new order", async ({ pdfl
   expect(await pageTexts(page)).toEqual(["Page 2", "Page 1", "Page 3"]);
 });
 
+test("clicks select pages in the thumbnails, with ⌘ or Ctrl, ⇧, ⌘A and Esc", async ({ pdflion }) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 4);
+  const { page } = await pdflion([file]);
+  await showThumbnails(page);
+  const image = (/** @type {number} */ number) => thumbnail(page, number).locator(".thumbnailImageContainer");
+  // pdf.js's checkboxes hold the selection, out of sight.
+  await expect(thumbnail(page, 1).locator("input")).toBeHidden();
+
+  // A click selects the page alone, and goes to it.
+  await image(2).click();
+  expect(await checkedThumbnails(page)).toEqual([2]);
+  await expect.poll(() => currentPage(page)).toBe(2);
+  await image(4).click({ modifiers: ["ControlOrMeta"] });
+  expect(await checkedThumbnails(page)).toEqual([2, 4]);
+  expect(await currentPage(page)).toBe(2);
+  // pdf.js's selection too, which its status bar counts.
+  await expect(page.locator("#viewsManagerStatusActionLabel")).toContainText("2");
+  await image(2).click({ modifiers: ["ControlOrMeta"] });
+  expect(await checkedThumbnails(page)).toEqual([4]);
+  // From the page clicked last.
+  await image(4).click({ modifiers: ["ControlOrMeta"] });
+  await image(1).click({ modifiers: ["Shift"] });
+  expect(await checkedThumbnails(page)).toEqual([1, 2, 3, 4]);
+  await image(3).click();
+  expect(await checkedThumbnails(page)).toEqual([3]);
+
+  await page.keyboard.press("Escape");
+  expect(await checkedThumbnails(page)).toEqual([]);
+  await page.keyboard.press("ControlOrMeta+a");
+  expect(await checkedThumbnails(page)).toEqual([1, 2, 3, 4]);
+  // Beside the pages, a click clears it.
+  const box = await image(3).boundingBox();
+  if (!box) throw new Error("No thumbnail");
+  await page.mouse.click(box.x - 12, box.y + box.height / 2);
+  expect(await checkedThumbnails(page)).toEqual([]);
+});
+
+test("the thumbnails' context menu changes the pages pressed", async ({ pdflion }) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 4);
+  const { app, page } = await pdflion([file]);
+  await showThumbnails(page);
+  await app.evaluate(({ Menu }) => {
+    Menu.prototype.popup = function () {
+      /** @type {any} */ (globalThis).contextMenu = this;
+    };
+  });
+  /**
+   * Right-clicks a page's thumbnail, and waits for main's menu.
+   *
+   * @param {number} number
+   * @returns {Promise<Record<string, boolean>>} its items, and whether each is enabled
+   */
+  const openMenu = async (number) => {
+    await app.evaluate(() => {
+      /** @type {any} */ (globalThis).contextMenu = null;
+    });
+    await thumbnail(page, number).locator(".thumbnailImageContainer").click({ button: "right" });
+    await expect.poll(() => app.evaluate(() => !!(/** @type {any} */ (globalThis).contextMenu))).toBe(true);
+    return app.evaluate(() =>
+      Object.fromEntries(
+        /** @type {any} */ (globalThis).contextMenu.items
+          .filter((/** @type {any} */ item) => item.type !== "separator")
+          .map((/** @type {any} */ item) => [item.label.replace("&", ""), item.enabled]),
+      ),
+    );
+  };
+  /** @param {string} label */
+  const choose = (label) =>
+    app.evaluate((_electron, label) => {
+      /** @type {any} */ (globalThis).contextMenu.items
+        .find((/** @type {any} */ item) => item.label.replace("&", "") === label)
+        .click();
+    }, label);
+
+  // A page that isn't selected is selected alone first.
+  expect(await openMenu(2)).toEqual({
+    Cut: true,
+    Copy: true,
+    "Paste Before": false,
+    "Paste After": false,
+    Delete: true,
+    "Rotate Left": true,
+    "Rotate Right": true,
+    "Insert Page": true,
+    "Recognise Text": true,
+    "Export Pages…": true,
+    "Select All": true,
+  });
+  expect(await checkedThumbnails(page)).toEqual([2]);
+  await choose("Rotate Right");
+  await expect.poll(() => pageRotations(page)).toEqual([0, 90, 0, 0]);
+  await pageChangeEnded(page);
+
+  // Every page selected can't be cut or deleted.
+  await thumbnail(page, 1).locator(".thumbnailImageContainer").click();
+  await page.keyboard.press("ControlOrMeta+a");
+  expect(await checkedThumbnails(page)).toEqual([1, 2, 3, 4]);
+  const all = await openMenu(2);
+  expect([all.Cut, all.Delete, all.Copy]).toEqual([false, false, true]);
+  await page.keyboard.press("Escape");
+
+  await openMenu(3);
+  await choose("Delete");
+  await expect.poll(() => pageTexts(page)).toEqual(["Page 1", "Page 2", "Page 4"]);
+
+  await openMenu(1);
+  await choose("Copy");
+  await expect(page.locator("#thumbnailsView")).toHaveClass(/pasteMode/);
+  const pasting = await openMenu(3);
+  expect([pasting["Paste Before"], pasting["Paste After"], pasting.Copy]).toEqual([true, true, false]);
+  await choose("Paste After");
+  await expect.poll(() => pageTexts(page)).toEqual(["Page 1", "Page 2", "Page 4", "Page 1"]);
+});
+
 test("a page deleted in the thumbnails comes back with Undo", async ({ pdflion }) => {
   const file = path.join(await tempDir(), "pages.pdf");
   await writeLabelled(file, 3);
   const { app, page } = await pdflion([file]);
   await showThumbnails(page);
 
-  await thumbnail(page, 2).locator("input").check();
+  await thumbnail(page, 2).locator(".thumbnailImageContainer").click();
   await page.locator("#viewsManagerStatusActionButton").click();
   await page.locator("#viewsManagerStatusActionDelete").click();
   await expect.poll(() => pageTexts(page)).toEqual(["Page 1", "Page 3"]);
@@ -589,7 +705,7 @@ test("a typed form value survives moving pages and saving", async ({ pdflion }) 
   await expect(page.locator(".annotationLayer input")).toHaveValue("Ada Lovelace");
 });
 
-test("the page overview opens and closes with its button, the menu, Esc and a click on a page", async ({
+test("the page overview opens and closes with its button, the menu, Esc and a double click on a page", async ({
   pdflion,
 }) => {
   const { app, page } = await pdflion([await tracemonkey(await tempDir())]);
@@ -629,10 +745,14 @@ test("the page overview opens and closes with its button, the menu, Esc and a cl
     expect(await sidebarOpen(page)).toBe(false);
   });
 
-  await test.step("a click on a page, which shows that page", async () => {
+  await test.step("a double click on a page, which shows that page", async () => {
     await clickMenu(app, page, "pageOverview");
     await expect.poll(() => overviewOpen(page)).toBe(true);
+    // A click only selects it.
     await thumbnail(page, 5).locator(".thumbnailImageContainer").click();
+    expect(await checkedThumbnails(page)).toEqual([5]);
+    expect(await overviewOpen(page)).toBe(true);
+    await thumbnail(page, 5).locator(".thumbnailImageContainer").dblclick();
     await expect.poll(() => overviewOpen(page)).toBe(false);
     expect(await currentPage(page)).toBe(5);
     expect(await sidebarOpen(page)).toBe(false);
@@ -714,7 +834,7 @@ test("pages moved and deleted in the page overview's grid are saved", async ({ p
   await expect
     .poll(() => pageTexts(page))
     .toEqual(["Page 2", "Page 1", "Page 4", "Page 5", "Page 3", "Page 6"]);
-  await thumbnail(page, 6).locator("input").check();
+  await thumbnail(page, 6).locator(".thumbnailImageContainer").click();
   await page.locator("#viewsManagerStatusActionButton").click();
   await page.locator("#viewsManagerStatusActionDelete").click();
   const changed = ["Page 2", "Page 1", "Page 4", "Page 5", "Page 3"];
@@ -730,7 +850,7 @@ test("pages moved and deleted in the page overview's grid are saved", async ({ p
   expect(await pageTexts(page)).toEqual(changed);
 });
 
-test("Insert Page in the page overview goes after the last checked page", async ({
+test("Insert Page in the page overview goes after the last selected page", async ({
   pdflion,
 }) => {
   const file = path.join(await tempDir(), "pages.pdf");
@@ -742,8 +862,8 @@ test("Insert Page in the page overview goes after the last checked page", async 
   const blank = page.locator("#pdflionOverviewInsertPage-blank");
   await expect(insert).toBeEnabled();
 
-  await thumbnail(page, 1).locator("input").check();
-  await thumbnail(page, 2).locator("input").check();
+  await thumbnail(page, 1).locator(".thumbnailImageContainer").click();
+  await thumbnail(page, 2).locator(".thumbnailImageContainer").click({ modifiers: ["ControlOrMeta"] });
   await insert.click();
   // Its menu opens below it, inside the window.
   await expect(page.locator("#pdflionOverviewInsertPageMenu")).toBeVisible();
@@ -768,7 +888,7 @@ test("Insert Page in the page overview goes after the last checked page", async 
   expect(await overviewOpen(page)).toBe(true);
 });
 
-test("the sidebar's thumbnails have the page tools too, which act on the checked pages", async ({
+test("the sidebar's thumbnails have the page tools too, which act on the selected pages", async ({
   pdflion,
 }) => {
   const file = path.join(await tempDir(), "pages.pdf");
@@ -781,7 +901,7 @@ test("the sidebar's thumbnails have the page tools too, which act on the checked
   await expect(tools).toBeVisible();
   expect(await overviewOpen(page)).toBe(false);
 
-  await thumbnail(page, 2).locator("input").check();
+  await thumbnail(page, 2).locator(".thumbnailImageContainer").click();
   await page.locator("#pdflionRotatePagesLeft").click();
   await expect.poll(() => pageRotations(page)).toEqual([0, 270, 0]);
   await pageChangeEnded(page);
@@ -793,7 +913,7 @@ test("the sidebar's thumbnails have the page tools too, which act on the checked
   expect(await overviewOpen(page)).toBe(false);
 });
 
-test("checked pages rotated in the page overview stay checked, and are saved", async ({
+test("pages selected and rotated in the page overview stay selected, and are saved", async ({
   pdflion,
 }) => {
   const file = path.join(await tempDir(), "pages.pdf");
@@ -803,8 +923,8 @@ test("checked pages rotated in the page overview stay checked, and are saved", a
   await page.locator("#pdflionPageOverview").click();
   await expect(page.locator("#thumbnailsView > .thumbnail")).toHaveCount(3);
 
-  await thumbnail(page, 1).locator("input").check();
-  await thumbnail(page, 3).locator("input").check();
+  await thumbnail(page, 1).locator(".thumbnailImageContainer").click();
+  await thumbnail(page, 3).locator(".thumbnailImageContainer").click({ modifiers: ["ControlOrMeta"] });
   await page.locator("#pdflionRotatePagesRight").click();
   await expect.poll(() => pageRotations(page)).toEqual([90, 0, 90]);
   await pageChangeEnded(page);

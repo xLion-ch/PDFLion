@@ -10,8 +10,12 @@
  * read the clipboard, which permissions.js denies. Main reads only which
  * types of data the clipboard holds, to enable Paste, never the data.
  *
- * The channel name is repeated in src/preload/preload.cjs, which can't import
- * this module.
+ * The thumbnails' context menu, in the sidebar and the page overview, is
+ * here too: it only answers the page what was chosen, which bridge.js
+ * carries out with pdf.js's page tools and PDFLion's.
+ *
+ * The channel names are repeated in src/preload/preload.cjs, which can't
+ * import this module.
  */
 import { clipboard, ipcMain, Menu } from "electron";
 import { fromViewer } from "./ipc.js";
@@ -27,6 +31,31 @@ import { t } from "../shared/i18n.js";
  *   annotations, which Paste and Add Image from File… add
  */
 
+/**
+ * @typedef {object} ThumbnailMenuOptions what the thumbnails' menu offers
+ * @property {boolean} selected whether pages are selected, for Copy and
+ *   Export Pages…
+ * @property {boolean} deletable whether some pages are selected, but not
+ *   all, for Cut and Delete
+ * @property {boolean} pasting whether pdf.js waits to paste pages copied or
+ *   cut, for Paste Before and After, and not the rest
+ * @property {boolean} changeable whether the pages can change now
+ * @property {boolean} selectMode whether to offer Select Pages, for touch
+ */
+
+/**
+ * Insert Page's backgrounds, by bridge.js's names (PAGE_BACKGROUNDS) and
+ * the Edit menu's texts.
+ */
+const BACKGROUNDS = [
+  ["blank", "menuBackgroundBlank"],
+  ["lined", "menuBackgroundLined"],
+  ["grid", "menuBackgroundGrid"],
+  ["dotted", "menuBackgroundDotted"],
+  ["fine-dotted", "menuBackgroundFineDotted"],
+  ["isometric", "menuBackgroundIsometric"],
+];
+
 /** Must run once the app is ready, before any window loads. */
 export function handlePageMenu() {
   ipcMain.handle("pdflion:page-menu", (event, value) => {
@@ -36,6 +65,27 @@ export function handlePageMenu() {
     if (!tab || !win || !fromViewer(event) || !options) return null;
     return showPageMenu(tab.webContents, win, options);
   });
+  ipcMain.handle("pdflion:thumbnail-menu", (event, value) => {
+    const tab = tabs.fromWebContents(event.sender);
+    const options = parseThumbnailMenuOptions(value);
+    const win = tab && tabs.windowOf(tab);
+    if (!tab || !win || !fromViewer(event) || !options) return null;
+    return showThumbnailMenu(win, options);
+  });
+}
+
+/**
+ * @param {unknown} value
+ * @returns {ThumbnailMenuOptions | null} the options, rebuilt from known
+ *   fields, or null if they aren't the thumbnails' menu's
+ */
+export function parseThumbnailMenuOptions(value) {
+  if (typeof value !== "object" || value === null) return null;
+  const fields = /** @type {Record<string, unknown>} */ (value);
+  const names = /** @type {const} */ (["selected", "deletable", "pasting", "changeable", "selectMode"]);
+  if (names.some((name) => typeof fields[name] !== "boolean")) return null;
+  const [selected, deletable, pasting, changeable, selectMode] = names.map((name) => fields[name] === true);
+  return { selected, deletable, pasting, changeable, selectMode };
 }
 
 /**
@@ -126,6 +176,55 @@ async function showPageMenu(webContents, win, { editors, text, editable }) {
         }),
       },
     ]).popup({
+      window: win,
+      // Called as the menu closes, which on macOS comes before the click.
+      callback: () => setTimeout(() => resolve(null), 200),
+    });
+  });
+}
+
+/**
+ * @param {Electron.BrowserWindow} win
+ * @param {ThumbnailMenuOptions} options
+ * @returns {Promise<string | null>} what was chosen, for bridge.js to carry
+ *   out: `cut`, `copy`, `paste-before`, `paste-after`, `delete`,
+ *   `rotate-left`, `rotate-right`, `insert-` and a background, `recognize`,
+ *   `export`, `select-all` or `select-pages`, or null for nothing chosen
+ */
+function showThumbnailMenu(win, { selected, deletable, pasting, changeable, selectMode }) {
+  const changes = changeable && !pasting;
+  return new Promise((resolve) => {
+    /**
+     * @param {string} text
+     * @param {string} choice
+     * @param {boolean} enabled
+     * @returns {Electron.MenuItemConstructorOptions}
+     */
+    const item = (text, choice, enabled) => ({ label: t(text), enabled, click: () => resolve(choice) });
+    /** @type {Electron.MenuItemConstructorOptions[]} */
+    const template = [
+      item("menuCut", "cut", changes && deletable),
+      item("menuCopy", "copy", changes && selected),
+      item("menuPasteBefore", "paste-before", changeable && pasting),
+      item("menuPasteAfter", "paste-after", changeable && pasting),
+      { type: "separator" },
+      item("menuDelete", "delete", changes && deletable),
+      { type: "separator" },
+      item("menuRotateLeft", "rotate-left", changes),
+      item("menuRotateRight", "rotate-right", changes),
+      {
+        label: t("menuInsertPage"),
+        enabled: changes,
+        submenu: BACKGROUNDS.map(([background, text]) => item(text, `insert-${background}`, changes)),
+      },
+      { type: "separator" },
+      item("menuRecognizeText", "recognize", changes),
+      item("menuExportPages", "export", selected && !pasting),
+      { type: "separator" },
+      item("menuSelectAll", "select-all", !pasting),
+    ];
+    if (selectMode) template.push(item("menuSelectPages", "select-pages", !pasting));
+    Menu.buildFromTemplate(template).popup({
       window: win,
       // Called as the menu closes, which on macOS comes before the click.
       callback: () => setTimeout(() => resolve(null), 200),

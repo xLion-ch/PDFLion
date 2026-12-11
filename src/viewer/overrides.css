@@ -228,7 +228,8 @@
   mask-image: url(/pdflion/icons/keyboard_arrow_up.svg);
 }
 
-#pdflionSecondaryBackgrounds > .toolbarButton.labeled {
+#pdflionSecondaryBackgrounds > .toolbarButton.labeled,
+#pdflionThumbnailMenuBackgrounds > .toolbarButton.labeled {
   padding-inline-start: 32px;
 }
 
@@ -733,11 +734,16 @@
   }
 }
 
-/* The pages' context menu, where the host shows none of its own (bridge.js). */
+/* The context menu of the pages and of their thumbnails, where the host
+   shows none of its own (bridge.js), scrolling if it's taller than the
+   window, as the thumbnails' with Insert Page's backgrounds may be. */
 #pdflionPageMenu {
   position: fixed;
   z-index: 100002;
   min-width: 180px;
+  max-height: 100vh;
+  box-sizing: border-box;
+  overflow-y: auto;
   padding-block: 8px;
   border-radius: var(--md-shape-extra-small);
   background-color: var(--doorhanger-bg-color);
@@ -1521,14 +1527,11 @@
       text-align: start;
     }
 
-    /* Columns as wide as each thumbnail with its checkbox, so that the last
-       row's pages line up with those above, rather than spread out. */
+    /* Columns as wide as each thumbnail, so that the last row's pages line
+       up with those above, rather than spread out. */
     #thumbnailsView {
       display: grid;
-      grid-template-columns: repeat(
-        auto-fill,
-        calc(var(--thumbnail-width) + 2 * (16px + var(--gap-between-input-and-thumbnail)))
-      );
+      grid-template-columns: repeat(auto-fill, calc(var(--thumbnail-width) + 16px));
       justify-content: center;
     }
   }
@@ -1578,6 +1581,99 @@
   #viewsManagerAddFileButton,
   #pdflionPageTools {
     display: none;
+  }
+}
+
+/*
+ * The thumbnails' selection (bridge.js's followThumbnails()): a click selects
+ * a page, so pdf.js's checkboxes, which still hold the selection, are hidden,
+ * with the room they took. The pages selected get the strong frame pdf.js
+ * gives the current page, which gets a thin outline instead. Select mode,
+ * for touch, shows a check on each page.
+ */
+#viewsManager #viewsManagerContent #thumbnailsView {
+  --pdflion-selected-shadow:
+    0 0.375px 1.5px 0 light-dark(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.2)),
+    0 0 0 var(--image-border-width) var(--image-current-border-color),
+    0 3px 12px 0 light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4));
+
+  -webkit-touch-callout: none;
+
+  > .thumbnail {
+    --input-dim: 0px;
+    --gap-between-input-and-thumbnail: 0px;
+
+    > input {
+      display: none;
+    }
+
+    > .thumbnailImageContainer[aria-current="page"] {
+      --image-current-shadow: var(--image-shadow);
+      --image-outline: 2px solid var(--image-current-border-color);
+    }
+
+    &:has(> input:checked) > .thumbnailImageContainer {
+      --image-shadow: var(--pdflion-selected-shadow);
+      --image-hover-shadow: var(--pdflion-selected-shadow);
+      --image-current-shadow: var(--pdflion-selected-shadow);
+      --image-outline: none;
+
+      /* Box shadows don't show in high contrast. */
+      @media screen and (forced-colors: active) {
+        --image-outline: var(--image-border-width) solid Highlight;
+      }
+    }
+  }
+}
+
+#outerContainer.pdflionSelectingPages #thumbnailsView:not(.pasteMode) > .thumbnail {
+  > .thumbnailImageContainer::before {
+    content: "";
+    position: absolute;
+    top: 6px;
+    inset-inline-end: 6px;
+    z-index: 1;
+    width: 24px;
+    height: 24px;
+    box-sizing: border-box;
+    border: 2px solid var(--md-sys-color-outline);
+    border-radius: 50%;
+    background-color: rgb(255 255 255 / 0.8);
+    box-shadow: 0 0 0 1px white;
+    pointer-events: none;
+  }
+
+  /* A check cut out of a filled circle, the page showing through. */
+  &:has(> input:checked) > .thumbnailImageContainer::before {
+    border: none;
+    background-color: var(--indicator-color);
+    box-shadow: none;
+    mask:
+      url(/pdflion/icons/check.svg) center / 20px no-repeat,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+}
+
+/* Select, a text button, for touch only, and Done while it selects. */
+#viewsManager #pdflionPageTools > #pdflionSelectPages {
+  display: none;
+  width: auto;
+  padding-inline: 12px;
+  color: var(--md-sys-color-primary);
+  font-size: 14px;
+  font-weight: 500;
+
+  &::before {
+    display: none;
+  }
+
+  @media (pointer: coarse) {
+    display: block;
+  }
+
+  #outerContainer.pdflionSelectingPages & {
+    display: block;
   }
 }
 

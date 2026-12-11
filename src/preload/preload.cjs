@@ -98,6 +98,17 @@ contextBridge.exposeInMainWorld("pdflion", {
    */
   showPageMenu: (options) => ipcRenderer.invoke("pdflion:page-menu", options),
   /**
+   * Shows the thumbnails' context menu, in the sidebar or the page overview.
+   *
+   * @param {{ selected: boolean, deletable: boolean, pasting: boolean, changeable: boolean, selectMode: boolean }} options
+   *   whether pages are selected, whether some but not all are, whether
+   *   pdf.js waits to paste pages, whether the pages can change now, and
+   *   whether to offer Select Pages
+   * @returns {Promise<string | null>} what was chosen, for the page to
+   *   carry out, or null
+   */
+  showThumbnailMenu: (options) => ipcRenderer.invoke("pdflion:thumbnail-menu", options),
+  /**
    * @param {Uint8Array} png the document's first page, for Home, which main
    *   keeps if the document has a file
    */
