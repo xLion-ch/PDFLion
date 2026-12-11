@@ -593,11 +593,13 @@ test("Send to Back in the pages' menu puts an image under the drawings the file 
     // in the select tool still, and edited.
     await expect
       .poll(() =>
-        page.evaluate(() =>
-          [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].some(
+        page.evaluate(() => {
+          // None while the document reopens.
+          const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
+          return [...(ui?.getEditors(0) ?? [])].some(
             (editor) => editor.editorType === "stamp" && editor.annotationElementId,
-          ),
-        ),
+          );
+        }),
       )
       .toBe(true);
     expect(await hasClass(page, "pdflionSelecting")).toBe(true);
@@ -636,7 +638,8 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
     await recordContextMenus(app);
     await openPageMenu(app, page, 300, 500);
     await clickContextMenu(app, "Paste");
-    await expect.poll(async () => (await editors(page)).some(({ type }) => type === "stamp")).toBe(true);
+    // Once the image has loaded, which gives it its size and counts as a change.
+    await expect.poll(() => page.locator(".stampEditor canvas").count()).toBe(1);
     await clickMenu(app, page, "save");
     await expect.poll(() => isEdited(app, page)).toBe(false);
   } finally {
@@ -653,7 +656,7 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
   const blurred = () =>
     page.evaluate(() => {
       const canvas = /** @type {HTMLCanvasElement | null} */ (document.querySelector(".stampEditor canvas"));
-      if (!canvas || canvas.width < 2 * canvas.getBoundingClientRect().width * 0.9) return 1;
+      if (!canvas || canvas.width < devicePixelRatio * canvas.getBoundingClientRect().width * 0.9) return 1;
       const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
       const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
       let pink = 0;
