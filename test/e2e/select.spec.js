@@ -649,6 +649,16 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
   // Pencil on at 50 %, where pdf.js makes the image an editor, then 300 %.
   ({ app, page } = await pdflion([file]));
   await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "0.5"));
+  // Once the page and its annotations have rendered at 50 %: pdf.js makes
+  // editors only of the annotations its layer has when the tool goes on.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const view = PDFViewerApplication.pdfViewer.getPageView(0);
+        return view.renderingState === 3 && view.annotationLayer?.annotationLayer?.hasEditableAnnotations() === true;
+      }),
+    )
+    .toBe(true);
   await page.locator("#editorInkButton").click();
   await expect.poll(async () => (await editors(page)).some(({ type }) => type === "stamp")).toBe(true);
   await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "3"));
