@@ -34,8 +34,6 @@ const TAKING_FILES = "#thumbnailsView.isDraggingFile";
 const PAGE_CHANGE_ITEMS =
   "#viewsManagerStatusActionCopy, #viewsManagerStatusActionCut, #viewsManagerStatusActionDelete";
 const ADD_FILE_PICKER = "#viewsManagerAddFilePicker";
-/** The swatch Highlight's colour picker shows as chosen. */
-const HIGHLIGHT_SWATCH = '#editorHighlightColorPicker [role="option"][aria-selected="true"]';
 
 /**
  * What pdf.js answers about a document that holds nothing a new file of its
@@ -677,7 +675,6 @@ function loadBridge({
      * chosen, or null for none.
      * @type {string | null}
      */
-    highlightColor: "#FFFF98",
     /** @param {string} selector */
     querySelector(selector) {
       if (selector === ".annotationEditorLayer.drawing" && this.drawing) return {};
@@ -687,10 +684,6 @@ function loadBridge({
       if (Object.hasOwn(this.elements, selector)) return this.elements[selector];
       if (selector === CURRENT_THUMBNAIL) return currentThumbnail;
       if (selector === THUMBNAILS) return thumbnailsView;
-      if (selector === HIGHLIGHT_SWATCH && this.highlightColor) {
-        const color = this.highlightColor;
-        return { getAttribute: (/** @type {string} */ name) => (name === "data-color" ? color : null) };
-      }
       const [, box] =
         /^#editor(\w+)ParamsToolbar > \.editorParamsToolbarContainer$/.exec(selector) ?? [];
       if (box) return (toolbar && optionBoxes[box]) || null;
@@ -3063,11 +3056,11 @@ describe("bridge.js eraser", () => {
   const switchTool = (bridge, mode) =>
     bridge.app.eventBus.dispatch("switchannotationeditormode", { mode });
 
-  it("adds a button after Pencil, with an option box and a circle for the pages", async () => {
+  it("adds a button after Pencil and Highlight, with an option box and a circle for the pages", async () => {
     const bridge = loadBridge();
     await bridge.load();
     const { container, button, box, line, object, size } = eraserOf(bridge);
-    assert.equal(bridge.toolbar.indexOf(container), bridge.toolbar.indexOf(bridge.pencil) + 1);
+    assert.equal(bridge.toolbar.indexOf(container), bridge.toolbar.indexOf(bridge.pencil) + 2);
     assert.equal(container.className, "toolbarButtonWithContainer");
     assert.equal(button.id, "pdflionEditorEraserButton");
     assert.equal(button.title, "Eraser");
@@ -3616,10 +3609,11 @@ describe("bridge.js Save as Favourite", () => {
       editorFreeTextFontSize: { valueAsNumber: 24 },
       editorFreeHighlightThickness: { valueAsNumber: 16 },
     });
-    bridge.document.highlightColor = "#53FFBC";
+    // As for a selected highlight, whose colour pdf.js says.
+    bridge.app.eventBus.dispatch("annotationeditorparamschanged", { details: [[31, "#53FFBC"]] });
 
     assert.equal(await save(bridge, "Ink"), "Saved");
-    // pdf.js's swatches have upper-case colours.
+    // pdf.js's colours are in upper case.
     const highlight = { tool: "highlight", color: "#53ffbc", thickness: 16 };
     assert.equal(await save(bridge, "Highlight"), "Saved");
     assert.deepEqual(bridge.pdflion.storedToolSettings, [
@@ -3664,15 +3658,6 @@ describe("bridge.js Save as Favourite", () => {
     assert.equal(await save(bridge, "Ink"), "Saved", "another opacity");
     assert.equal(await save(bridge, "Ink"), "Already a Favourite", "before main sends it back");
     assert.equal(bridge.pdflion.storedToolSettings.length, 1);
-  });
-
-  it("asks for a colour while Highlight shows none chosen", async () => {
-    const bridge = loadBridge();
-    await bridge.load();
-    // As for a selected highlight from the file, in a colour of its own.
-    bridge.document.highlightColor = null;
-    assert.equal(await save(bridge, "Highlight"), "Choose a Colour First");
-    assert.deepEqual(bridge.pdflion.storedToolSettings, []);
   });
 
   it("reads Pencil's opacity from its colour where pdf.js shows it there", async () => {
@@ -4165,9 +4150,7 @@ describe("bridge.js favourites in the toolbar", () => {
     eventBus.dispatch("switchannotationeditormode", { mode: 9 });
     await settle();
     assert.deepEqual(pressed(highlightButton), { pressed: "true", toggled: true });
-    // pdf.js's colour picker marks the swatch it dispatched only afterwards.
     eventBus.dispatch("switchannotationeditorparams", { type: 31, value: "#53FFBC" });
-    bridge.document.highlightColor = "#53FFBC";
     await settle();
     assert.deepEqual(pressed(highlightButton), { pressed: "false", toggled: false });
   });
@@ -5999,15 +5982,15 @@ describe("bridge.js select and screenshot tools", () => {
     return { editors, drag, selected: () => editors.filter((e) => e.isSelected).map((e) => e.id) };
   }
 
-  it("puts Pencil and the eraser first, and Select and Screenshot after Text, which work whenever pdf.js's tools do", async () => {
+  it("puts Pencil first, then Highlight and the eraser, and Select and Screenshot after Text, which work whenever pdf.js's tools do", async () => {
     const bridge = loadBridge();
     await bridge.load();
     const ids = bridge.toolbar.map((element) => element.id);
     const pencil = ids.indexOf("editorInk");
     assert.deepEqual(ids.slice(pencil, pencil + 7), [
       "editorInk",
-      "pdflionEditorEraser",
       "editorHighlight",
+      "pdflionEditorEraser",
       "editorFreeText",
       "pdflionEditorText",
       "pdflionEditorSelect",
@@ -6150,7 +6133,7 @@ describe("bridge.js select and screenshot tools", () => {
 
     // On the drawing, which it selects.
     assert.ok(menu(200, 92).prevented);
-    assert.deepEqual(asked, [
+    assert.deepEqual(JSON.parse(JSON.stringify(asked)), [
       {
         editors: true,
         text: false,
@@ -6158,6 +6141,7 @@ describe("bridge.js select and screenshot tools", () => {
         images: false,
         strokes: true,
         shaped: true,
+        colours: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
         colour: "",
         width: "",
         type: "ink",
@@ -6224,7 +6208,7 @@ describe("bridge.js select and screenshot tools", () => {
         },
         remove() {
           calls.push(["remove", editor.id]);
-          page.editors.splice(page.editors.indexOf(editor), 1);
+          if (page.editors.includes(editor)) page.editors.splice(page.editors.indexOf(editor), 1);
           editor.isSelected = false;
         },
       });
@@ -6265,10 +6249,22 @@ describe("bridge.js select and screenshot tools", () => {
       await settle();
     };
 
-    await choose("colour-Blue");
+    // The third preset: each kind's own.
+    await choose("colour-2");
     assert.deepEqual(
-      { ...asked[0], editors: undefined, text: undefined, editable: undefined, images: undefined },
-      { editors: undefined, text: undefined, editable: undefined, images: undefined, strokes: true, shaped: true, colour: "", width: "", type: "" },
+      JSON.parse(JSON.stringify({ ...asked[0], editors: false, text: false, editable: false, images: false })),
+      {
+        editors: false,
+        text: false,
+        editable: false,
+        images: false,
+        strokes: true,
+        shaped: true,
+        colours: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+        colour: "0",
+        width: "",
+        type: "",
+      },
     );
     assert.deepEqual(editors.map((editor) => editor.color), ["#1a73e8", "#1a73e8", "#80ebff"]);
     assert.equal(commands.length, 1, "one step to undo");
@@ -6277,7 +6273,7 @@ describe("bridge.js select and screenshot tools", () => {
     commands[0].cmd();
 
     await choose("width-Thick");
-    assert.equal(asked[1].colour, "Blue");
+    assert.equal(asked[1].colour, "2");
     assert.deepEqual(
       editors.map((editor) => editor._drawingOptions["stroke-width"] ?? editor._drawingOptions.thickness),
       [8, 8, 20],
@@ -6300,11 +6296,48 @@ describe("bridge.js select and screenshot tools", () => {
     commands[2].undo();
     assert.deepEqual(named(calls, "remove").map(([, id]) => id), ["a", "b", "built 1", "built 2"]);
     assert.deepEqual(named(calls, "addOrRebuild").slice(-2).map(([, id]) => id), ["a", "b"]);
+    commands[2].cmd();
+
+    // Other Colour… opens a colour picker, whose colour they all take as it is.
+    const steps = commands.length;
+    await choose("colour-other");
+    const picker = bridge.outerContainer.children.find((/** @type {any} */ child) => child.id === "pdflionStrokeColour");
+    assert.equal(picker?.clicks, 1);
+    picker.value = "#123456";
+    picker.listeners.change();
+    await settle();
+    assert.equal(editors[2].color, "#123456");
+    assert.equal(commands.length, steps + 1, "one step to undo");
   });
 
-  it("repeats src/shared/tools.js's stroke colours and widths", async () => {
-    const { STROKE_COLOURS, STROKE_WIDTHS } = await import("../../src/shared/tools.js");
-    for (const list of [STROKE_COLOURS, STROKE_WIDTHS]) {
+  it("offers the presets of Highlight for highlights alone, and the colours main keeps", async () => {
+    const bridge = loadBridge();
+    const colours = {
+      ink: ["#111111", "#222222", "#333333", "#444444", "#555555"],
+      highlight: ["#aaaaaa", "#bbbbbb", "#cccccc", "#dddddd", "#eeeeee"],
+    };
+    bridge.pdflion.toolSettings = { eraser: { mode: "object", size: 10 }, colours, favourites: [] };
+    const page = await selecting(bridge, [{ id: "c", editorType: "highlight", box: [100, 300, 300, 320] }]);
+    bridge.openDocument();
+    for (const editor of page.editors) Object.assign(editor, { color: "#CCCCCC", isSelected: true });
+    /** @type {any[]} */
+    const asked = [];
+    bridge.pdflion.showPageMenu = (/** @type {any} */ options) => {
+      asked.push(options);
+      return Promise.resolve(null);
+    };
+    bridge.viewerContainer.listeners.contextmenu({
+      target: bridge.app.pdfViewer.pageDiv,
+      clientX: 200,
+      clientY: 92,
+      preventDefault() {},
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify([asked[0].colours, asked[0].colour])), [colours.highlight, "2"]);
+  });
+
+  it("repeats src/shared/tools.js's stroke colours and widths, and the default colours", async () => {
+    const { DEFAULT_COLOURS, STROKE_COLOURS, STROKE_WIDTHS } = await import("../../src/shared/tools.js");
+    for (const list of [STROKE_COLOURS, STROKE_WIDTHS, ...Object.values(DEFAULT_COLOURS).map((colours) => [colours])]) {
       const literal = list.map((entry) => `[${entry.map((part) => JSON.stringify(part)).join(", ")}]`).join(",\\s*");
       assert.match(BRIDGE, new RegExp(literal.replace(/[[\]]/g, "\\$&")));
     }

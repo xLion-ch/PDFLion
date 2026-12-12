@@ -6,7 +6,17 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { answerMessages, clickMenu, expect, isEdited, tempDir, test } from "./pdflion.js";
+import {
+  answerMessages,
+  clickMenu,
+  documentPage,
+  expect,
+  isEdited,
+  openFile,
+  rendered,
+  tempDir,
+  test,
+} from "./pdflion.js";
 import { writeLabelled } from "./pdfs.js";
 
 /** @typedef {import("./pdflion.js").ElectronApplication} ElectronApplication */
@@ -347,6 +357,139 @@ test("the pages' menu gives the strokes selected a colour, a width and Highlight
   await expect
     .poll(async () => (await looks()).map(({ type, color, width }) => ({ type, color, width })))
     .toEqual([0, 1].map(() => ({ type: "ink", color: "#1a73e8", width: 8 })));
+
+  // Other Colour… opens a colour picker, whose colour they all take as it is.
+  await drag(page, [[80, 700], [320, 520]]);
+  expect((await editors(page)).map(({ selected }) => selected)).toEqual([true, true]);
+  await pickColoursFor(page, "#123456");
+  await choose("Colour", "Other Colour…");
+  await expect.poll(async () => (await looks()).map(({ color }) => color)).toEqual(["#123456", "#123456"]);
+  await openPageMenu(app, page, 200, 655);
+  expect(await checked("Colour")).toEqual([]);
+});
+
+/**
+ * Has the page's colour pickers take a colour as they open, rather than show
+ * the system's, as a user would pick it.
+ *
+ * @param {Page} page
+ * @param {string} colour `#rrggbb`
+ */
+const pickColoursFor = (page, colour) =>
+  page.evaluate((colour) => {
+    HTMLInputElement.prototype.showPicker = function () {
+      if (!navigator.userActivation.isActive) throw new DOMException("No activation", "NotAllowedError");
+      setTimeout(() => {
+        this.value = colour;
+        this.dispatchEvent(new Event("input", { bubbles: true }));
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+  }, colour);
+
+test("Pencil and Highlight offer five colours each, which Change Colours changes for every tab, and a free one", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { page } = await pdflion([file]);
+  const toolSettings = () => page.evaluate(() => window.pdflion.getToolSettings());
+  /** @returns {Promise<string[]>} the colours of the first page's editors */
+  const colours = () =>
+    page.evaluate(() =>
+      [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].map((editor) =>
+        String(editor.color).toLowerCase(),
+      ),
+    );
+  /** @param {string} box @returns {Promise<string[]>} its presets' colours, and which is checked */
+  const presets = (box) =>
+    page.evaluate(
+      (box) =>
+        [...document.querySelectorAll(`#${box} .pdflionColour`)].map(
+          (swatch) =>
+            `${/** @type {HTMLElement} */ (swatch).style.getPropertyValue("--swatch")}${swatch.getAttribute("aria-checked") === "true" ? " ✓" : ""}`,
+        ),
+      box,
+    );
+
+  await page.locator("#editorInkButton").click();
+  expect(await presets("editorInkParamsToolbar")).toEqual(["#000000 ✓", "#188038", "#1a73e8", "#9334e6", "#d93025"]);
+  const inkSwatches = page.locator("#editorInkParamsToolbar .pdflionColour");
+  await expect(inkSwatches.nth(2)).toHaveAccessibleName("Blue");
+  await inkSwatches.nth(2).click();
+  expect(await presets("editorInkParamsToolbar")).toEqual(["#000000", "#188038", "#1a73e8 ✓", "#9334e6", "#d93025"]);
+  await drawStroke(page, [[100, 650], [300, 660]]);
+  await expect.poll(colours).toEqual(["#1a73e8"]);
+
+  // Change Colours: a click on a preset picks its colour, which replaces it.
+  await expect(page.locator("#editorInkButton")).toHaveAttribute("aria-expanded", "true");
+  await pickColoursFor(page, "#123456");
+  const change = page.locator("#pdflionInkChangeColours");
+  await change.click();
+  await expect(change).toHaveAttribute("aria-pressed", "true");
+  await inkSwatches.nth(4).click();
+  await expect.poll(async () => (await toolSettings()).colours.ink).toEqual([
+    "#000000",
+    "#188038",
+    "#1a73e8",
+    "#9334e6",
+    "#123456",
+  ]);
+  await expect(change).toHaveAttribute("aria-pressed", "false");
+  expect(await presets("editorInkParamsToolbar")).toEqual(["#000000", "#188038", "#1a73e8", "#9334e6", "#123456 ✓"]);
+  await drawStroke(page, [[100, 550], [300, 560]]);
+  await expect.poll(colours).toEqual(["#1a73e8", "#123456"]);
+
+  // Highlight's own, and its free colour, which a right click on a preset changes too.
+  await page.locator("#editorHighlightButton").click();
+  const box = "editorHighlightParamsToolbar";
+  expect(await presets(box)).toEqual(["#ffff98 ✓", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"]);
+  await expect(page.locator("#editorHighlightColorPicker > .dropdown")).toBeHidden();
+  // As the system's colour picker would, which a click opens.
+  await page.evaluate(() => {
+    const input = /** @type {HTMLInputElement} */ (document.getElementById("pdflionHighlightColor"));
+    input.value = "#abcdef";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await expect(page.locator("#pdflionHighlightColor")).toHaveClass(/pdflionChosen/);
+  expect(await presets(box)).toEqual(["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"]);
+  await pickColoursFor(page, "#fedcba");
+  await page.locator(`#${box} .pdflionColour`).nth(0).click({ button: "right" });
+  await expect.poll(async () => (await toolSettings()).colours.highlight[0]).toBe("#fedcba");
+  expect(await presets(box)).toEqual(["#fedcba ✓", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"]);
+  await expect(page.locator("#pdflionHighlightColor")).not.toHaveClass(/pdflionChosen/);
+});
+
+test("a new tab's Pencil and Highlight start with their first colours", async ({ pdflion }) => {
+  const dir = await tempDir();
+  const [first, second] = [path.join(dir, "first.pdf"), path.join(dir, "second.pdf")];
+  await writeLabelled(first, 1);
+  await writeLabelled(second, 1);
+  const { app, page } = await pdflion([first]);
+  await page.evaluate(() =>
+    window.pdflion.setToolSettings({
+      colours: {
+        ink: ["#aa0000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+        highlight: ["#ffcc80", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+      },
+    }),
+  );
+  await openFile(app, second);
+  const other = await documentPage(app, "second.pdf");
+  await rendered(other);
+  await drawStroke(other, [[100, 650], [300, 660]]);
+  await other.locator("#editorHighlightButton").click();
+  await drag(other, [[100, 550], [300, 560]]);
+  await other.keyboard.press("Escape");
+  await expect
+    .poll(() =>
+      other.evaluate(() =>
+        [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].map(
+          (editor) => `${editor.editorType} ${String(editor.color).toLowerCase()}`,
+        ),
+      ),
+    )
+    .toEqual(["ink #aa0000", "highlight #ffcc80"]);
 });
 
 test("the select tool's freeform shape selects what it goes round, and its mode is kept for every tab", async ({
