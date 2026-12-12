@@ -229,6 +229,126 @@ test("the select tool's rectangle selects drawings, which a drag moves and Delet
   expect(await page.evaluate(() => PDFViewerApplication.pdfViewer.annotationEditorMode)).toBe(0);
 });
 
+test("the pages' menu gives the strokes selected a colour, a width and Highlight's kind, each one step to undo", async ({
+  pdflion,
+}) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { app, page } = await pdflion([file]);
+  await drawStroke(page, [[100, 650], [300, 660]]);
+  await drawStroke(page, [[100, 550], [300, 560]]);
+  await page.locator("#pdflionEditorSelectButton").click();
+  await drag(page, [[80, 700], [320, 520]]);
+  expect((await editors(page)).map(({ selected }) => selected)).toEqual([true, true]);
+  /** @returns {Promise<{ type: string, color: string, width: number, selected: boolean }[]>} */
+  const looks = () =>
+    page.evaluate(() =>
+      [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].map((editor) => ({
+        type: editor.editorType,
+        color: String(editor.color).toLowerCase(),
+        width: editor._drawingOptions[editor.editorType === "ink" ? "stroke-width" : "thickness"],
+        selected: editor.isSelected,
+      })),
+    );
+  await recordContextMenus(app);
+  /** @param {string} group @param {string} label */
+  const choose = async (group, label) => {
+    await openPageMenu(app, page, 200, 655);
+    await app.evaluate(
+      (_electron, [group, label]) => {
+        const plain = (/** @type {any} */ item) => item.label.replace("&", "");
+        /** @type {any} */ (globalThis).contextMenu.items
+          .find((/** @type {any} */ item) => plain(item) === group)
+          .submenu.items.find((/** @type {any} */ item) => plain(item) === label)
+          .click();
+      },
+      [group, label],
+    );
+  };
+  /** @param {string} group @returns {Promise<string[]>} the submenu's checked items */
+  const checked = (group) =>
+    app.evaluate(
+      (_electron, group) =>
+        /** @type {any} */ (globalThis).contextMenu.items
+          .find((/** @type {any} */ item) => item.label.replace("&", "") === group)
+          .submenu.items.filter((/** @type {any} */ item) => item.checked)
+          .map((/** @type {any} */ item) => item.label.replace("&", "")),
+      group,
+    );
+
+  await choose("Colour", "Blue");
+  await expect.poll(async () => (await looks()).map(({ color }) => color)).toEqual(["#1a73e8", "#1a73e8"]);
+  await expect.poll(() => isEdited(app, page)).toBe(true);
+  // One step to undo, for both.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await looks()).map(({ color }) => color)).toEqual(["#000000", "#000000"]);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(async () => (await looks()).map(({ color }) => color)).toEqual(["#1a73e8", "#1a73e8"]);
+
+  await choose("Line Width", "Thick");
+  await expect.poll(async () => (await looks()).map(({ width }) => width)).toEqual([8, 8]);
+  await openPageMenu(app, page, 200, 655);
+  expect(await checked("Colour")).toEqual(["Blue"]);
+  expect(await checked("Line Width")).toEqual(["Thick"]);
+  expect(await checked("Pen Type")).toEqual(["Pencil"]);
+
+  /**
+   * @returns {Promise<number[][]>} the middles of the editors' strokes,
+   *   rounded, by their points, since pdf.js's box of a drawing isn't
+   *   centred on it
+   */
+  const middles = () =>
+    page.evaluate(() =>
+      [...PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager.getEditors(0)].map((editor) => {
+        const [line] =
+          editor.editorType === "ink"
+            ? editor.serialize(true).paths.points
+            : editor._drawOutlines.serialize(editor.getPDFRect(), editor._drawRotation).points;
+        const xs = [...line].filter((_, index) => index % 2 === 0);
+        const ys = [...line].filter((_, index) => index % 2 === 1);
+        return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2].map(Math.round);
+      }),
+    );
+  const placed = await middles();
+  /** @param {number[][]} moved @returns {boolean} whether each is within a point of where it was */
+  const inPlace = (moved) =>
+    moved.length === placed.length &&
+    moved.every((point, index) => point.every((value, axis) => Math.abs(value - placed[index][axis]) <= 1));
+
+  // Highlights in Highlight's shade and width, in place, still selected.
+  await choose("Pen Type", "Highlighter");
+  await expect
+    .poll(looks)
+    .toEqual([0, 1].map(() => ({ type: "highlight", color: "#80ebff", width: 20, selected: true })));
+  await openPageMenu(app, page, 200, 655);
+  expect(await checked("Colour")).toEqual(["Blue"]);
+  expect(await checked("Line Width")).toEqual(["Thick"]);
+  expect(await checked("Pen Type")).toEqual(["Highlighter"]);
+  // Saved as highlights.
+  expect(
+    await page.evaluate(() =>
+      [...PDFViewerApplication.pdfDocument.annotationStorage.serializable.map.values()].map(
+        ({ annotationType, color, thickness }) => ({ annotationType, color: [...color], thickness }),
+      ),
+    ),
+  ).toEqual([0, 1].map(() => ({ annotationType: 9, color: [128, 235, 255], thickness: 20 })));
+  expect(inPlace(await middles())).toBe(true);
+
+  // And back, in Pencil's.
+  await choose("Pen Type", "Pencil");
+  await expect
+    .poll(looks)
+    .toEqual([0, 1].map(() => ({ type: "ink", color: "#1a73e8", width: 8, selected: true })));
+  expect(inPlace(await middles())).toBe(true);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect.poll(async () => (await looks()).map(({ type }) => type)).toEqual(["highlight", "highlight"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect
+    .poll(async () => (await looks()).map(({ type, color, width }) => ({ type, color, width })))
+    .toEqual([0, 1].map(() => ({ type: "ink", color: "#1a73e8", width: 8 })));
+});
+
 test("the select tool's freeform shape selects what it goes round, and its mode is kept for every tab", async ({
   pdflion,
 }) => {
@@ -442,6 +562,9 @@ test("Paste in the pages' menu puts an image where it opened, and the select too
       "Copy": false,
       "Paste": false,
       "Delete": false,
+      "Colour": false,
+      "Line Width": false,
+      "Pen Type": false,
       "Send to Back": false,
       "Add Image from File…": true,
     });
@@ -721,6 +844,9 @@ test("the pages' menu copies selected drawings, pastes them where it opens, and 
       "Copy": true,
       "Paste": false,
       "Delete": true,
+      "Colour": true,
+      "Line Width": true,
+      "Pen Type": true,
       "Send to Back": false,
       "Add Image from File…": true,
     });

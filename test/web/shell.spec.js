@@ -277,6 +277,13 @@ const stallRegistering = (page, stalls) =>
     if (loads <= stalls) ServiceWorkerContainer.prototype.register = () => new Promise(() => {});
   }, stalls);
 
+test("an installed app starts though registering its service worker never settles", async ({ page }) => {
+  await stallRegistering(page, 2);
+  await openApp(page);
+  // At once, without the reload of a first launch.
+  expect(await page.evaluate(() => sessionStorage.getItem("test-loads"))).toBe("1");
+});
+
 test.describe("on a first launch", () => {
   test.use({ installed: false });
 

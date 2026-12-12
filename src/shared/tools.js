@@ -54,6 +54,39 @@ const TOOLS = {
   highlight: { thickness: [8, 24] },
 };
 
+/**
+ * The colours the page menu gives selected strokes, by name: each a shade
+ * for Pencil, and a lighter one for Highlight, pdf.js's own where it has
+ * the colour (`highlightEditorColors` in web/app_options.js). bridge.js
+ * repeats them, and the texts name them as `menuStrokeColour` and the name.
+ * @type {ReadonlyArray<readonly [string, string, string]>}
+ */
+export const STROKE_COLOURS = Object.freeze([
+  ["Black", "#000000", "#bdc1c6"],
+  ["Grey", "#5f6368", "#dadce0"],
+  ["Red", "#d93025", "#ff4f5f"],
+  ["Orange", "#e37400", "#ffcc80"],
+  ["Yellow", "#f9ab00", "#ffff98"],
+  ["Green", "#188038", "#53ffbc"],
+  ["Blue", "#1a73e8", "#80ebff"],
+  ["Purple", "#9334e6", "#e1c4ff"],
+  ["Pink", "#e52592", "#ffcbe6"],
+]);
+
+/**
+ * The line widths the page menu gives selected strokes, by name, in points:
+ * Pencil's, and Highlight's, within the ranges of TOOLS. bridge.js repeats
+ * them, and the texts name them as `menuStrokeWidth` and the name.
+ * @type {ReadonlyArray<readonly [string, number, number]>}
+ */
+export const STROKE_WIDTHS = Object.freeze([
+  ["ExtraFine", 1, 8],
+  ["Fine", 2, 12],
+  ["Medium", 4, 16],
+  ["Thick", 8, 20],
+  ["ExtraThick", 14, 24],
+]);
+
 /** What the viewer may change, any of them at once. */
 const SETTINGS = ["eraser", "select", "pageColors", "penOnly", "favourites"];
 

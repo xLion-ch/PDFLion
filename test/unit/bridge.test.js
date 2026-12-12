@@ -307,6 +307,8 @@ function loadBridge({
     /** @param {string} tagName */
     constructor(tagName) {
       this.tagName = tagName.toUpperCase();
+      /** Whether it's in the page, which the stand-ins take as given. */
+      this.isConnected = true;
       /** @type {Element[]} */
       this.children = [];
       /**
@@ -368,10 +370,11 @@ function loadBridge({
     focus() {
       document.activeElement = this;
     }
-    /** @param {Element} sibling */
-    before(sibling) {
+    /** @param {Element[]} nodes moved from where they are, as the DOM's before() does */
+    before(...nodes) {
       const siblings = this.siblings();
-      siblings.splice(siblings.indexOf(this), 0, sibling);
+      for (const node of nodes) if (siblings.includes(node)) siblings.splice(siblings.indexOf(node), 1);
+      siblings.splice(siblings.indexOf(this), 0, ...nodes);
     }
     /** @param {Element[]} nodes */
     after(...nodes) {
@@ -552,6 +555,8 @@ function loadBridge({
    * coming before them, rather than holding them.
    */
   const editorModeButtons = Object.assign(new Element("div"), { id: "editorModeButtons" });
+  /** pdf.js's Highlight, before which Pencil and the eraser go. */
+  const highlight = Object.assign(new Element("div"), { id: "editorHighlight" });
   /** pdf.js's Pencil, after which the eraser goes, and its button. */
   const pencil = Object.assign(new Element("div"), { id: "editorInk" });
   /** pdf.js's Text, which PDFLion's own text tool follows, and hides. */
@@ -614,6 +619,7 @@ function loadBridge({
     toolbar: /** @type {Element[]} */ ([
       sidebarButton,
       editorModeButtons,
+      highlight,
       freeText,
       pencil,
       separator,
@@ -5316,6 +5322,25 @@ describe("bridge.js autosave", () => {
     assert.equal(bridge.pdflion.writes.length, 1);
   });
 
+  it("waits while a menu of the toolbar is open, which saving would close", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { bridge, storage } = await autosaving({ formData: true });
+    await settle();
+    const [button, menu] = /** @type {any} */ (bridge.toolbar.find((element) => element.id === "pdflionInsertPage"))
+      .children;
+    storage.onSetModified();
+    button.listeners.click();
+    assert.equal(menu.classes.has("hidden"), false);
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(bridge.pdflion.writes.length, 0);
+    assert.equal(button.disabled, false, "its button stays enabled");
+    button.listeners.click();
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(bridge.pdflion.writes.length, 1);
+  });
+
   it("saves at once when the page is hidden, and for saveNow", async () => {
     const { bridge, storage } = await autosaving({ formData: true });
     storage.onSetModified();
@@ -5974,13 +5999,17 @@ describe("bridge.js select and screenshot tools", () => {
     return { editors, drag, selected: () => editors.filter((e) => e.isSelected).map((e) => e.id) };
   }
 
-  it("adds Select and Screenshot after the eraser, which work whenever pdf.js's tools do", async () => {
+  it("puts Pencil and the eraser first, and Select and Screenshot after Text, which work whenever pdf.js's tools do", async () => {
     const bridge = loadBridge();
     await bridge.load();
     const ids = bridge.toolbar.map((element) => element.id);
-    const eraser = ids.indexOf("pdflionEditorEraser");
-    assert.deepEqual(ids.slice(eraser, eraser + 3), [
+    const pencil = ids.indexOf("editorInk");
+    assert.deepEqual(ids.slice(pencil, pencil + 7), [
+      "editorInk",
       "pdflionEditorEraser",
+      "editorHighlight",
+      "editorFreeText",
+      "pdflionEditorText",
       "pdflionEditorSelect",
       "pdflionEditorScreenshot",
     ]);
@@ -6121,7 +6150,19 @@ describe("bridge.js select and screenshot tools", () => {
 
     // On the drawing, which it selects.
     assert.ok(menu(200, 92).prevented);
-    assert.deepEqual(asked, [{ editors: true, text: false, editable: true, images: false }]);
+    assert.deepEqual(asked, [
+      {
+        editors: true,
+        text: false,
+        editable: true,
+        images: false,
+        strokes: true,
+        shaped: true,
+        colour: "",
+        width: "",
+        type: "ink",
+      },
+    ]);
     assert.deepEqual(page.selected(), ["a"]);
     answer("delete");
     await settle();
@@ -6137,5 +6178,135 @@ describe("bridge.js select and screenshot tools", () => {
     assert.ok(paste.stopped && paste.prevented, "pdf.js's own paste doesn't run");
     // Another one, as from ⌘V, is pdf.js's.
     assert.ok(!bridge.fire("paste", { clipboardData: { items: [], getData: () => "" } }).stopped);
+  });
+
+  it("gives the strokes selected a colour, a width or a kind from the page menu, as one step to undo", async () => {
+    const bridge = loadBridge();
+    const page = await selecting(bridge, [
+      { id: "a", editorType: "ink", strokes: [[100, 700, 300, 700]] },
+      { id: "b", editorType: "ink", strokes: [[100, 500, 300, 500]] },
+      { id: "c", editorType: "highlight", box: [100, 300, 300, 320] },
+    ]);
+    bridge.openDocument();
+    const { uiManager, calls } = bridge;
+    /** @type {any[]} */
+    const commands = [];
+    uiManager.addCommands = (/** @type {any} */ command) => {
+      if (command.mustExec) command.cmd();
+      // As pdf.js's command manager, which keeps only the last of a type.
+      const last = commands.at(-1);
+      if (command.overwriteIfSameType && last && last.type === command.type) commands.pop();
+      commands.push(command);
+    };
+    const editors = [...page.editors];
+    for (const editor of editors) {
+      const ink = editor.editorType === "ink";
+      Object.assign(editor, {
+        color: ink ? "#000000" : "#FFFF98",
+        _drawingOptions: ink ? { "stroke-width": 1 } : { thickness: 12 },
+        ...(!ink && {
+          _drawOutlines: { isFree: true, serialize: () => ({ points: [Float32Array.from([100, 310, 300, 310])] }) },
+        }),
+        rotation: 0,
+        serialize: () => ({
+          paths: { points: [Float32Array.from([100, 700, 300, 700])] },
+          color: [26, 115, 232],
+          thickness: editor._drawingOptions["stroke-width"],
+          rect: [100, 690, 300, 710],
+        }),
+        /** @param {number} type @param {string | number} value */
+        updateParams(type, value) {
+          const name = /** @type {Record<number, string>} */ ({ 21: "color", 22: "stroke-width", 31: "color", 32: "thickness" })[type];
+          const get = () => (name === "color" ? editor.color : editor._drawingOptions[name]);
+          const set = (/** @type {any} */ to) => (name === "color" ? (editor.color = to) : (editor._drawingOptions[name] = to));
+          const saved = get();
+          uiManager.addCommands({ cmd: () => set(value), undo: () => set(saved), mustExec: true, type, overwriteIfSameType: true });
+        },
+        remove() {
+          calls.push(["remove", editor.id]);
+          page.editors.splice(page.editors.indexOf(editor), 1);
+          editor.isSelected = false;
+        },
+      });
+      editor.isSelected = true;
+    }
+    let built = 0;
+    class Layer {
+      /** @param {any} data */
+      async deserialize(data) {
+        calls.push(["deserialize", data]);
+        return { id: `built ${++built}`, editorType: "highlight", pageIndex: 0, isSelected: false, remove() { calls.push(["remove", this.id]); } };
+      }
+      /** @param {any} added */
+      addOrRebuild(added) {
+        calls.push(["addOrRebuild", added.id]);
+        this.addUndoableEditor(added);
+      }
+      /** @param {any} added */
+      addUndoableEditor(added) {
+        commands.push({ added: added.id });
+      }
+    }
+    const layer = new Layer();
+    uiManager.getLayer = () => layer;
+    /** @type {any[]} */
+    const asked = [];
+    /** @type {(choice: string | null) => void} */
+    let answer = () => {};
+    bridge.pdflion.showPageMenu = (/** @type {any} */ options) => {
+      asked.push(options);
+      return new Promise((resolve) => (answer = resolve));
+    };
+    const choose = async (/** @type {string} */ choice) => {
+      const event = { target: bridge.app.pdfViewer.pageDiv, clientX: 200, clientY: 92, preventDefault() {} };
+      bridge.viewerContainer.listeners.contextmenu(event);
+      answer(choice);
+      await settle();
+      await settle();
+    };
+
+    await choose("colour-Blue");
+    assert.deepEqual(
+      { ...asked[0], editors: undefined, text: undefined, editable: undefined, images: undefined },
+      { editors: undefined, text: undefined, editable: undefined, images: undefined, strokes: true, shaped: true, colour: "", width: "", type: "" },
+    );
+    assert.deepEqual(editors.map((editor) => editor.color), ["#1a73e8", "#1a73e8", "#80ebff"]);
+    assert.equal(commands.length, 1, "one step to undo");
+    commands[0].undo();
+    assert.deepEqual(editors.map((editor) => editor.color), ["#000000", "#000000", "#FFFF98"]);
+    commands[0].cmd();
+
+    await choose("width-Thick");
+    assert.equal(asked[1].colour, "Blue");
+    assert.deepEqual(
+      editors.map((editor) => editor._drawingOptions["stroke-width"] ?? editor._drawingOptions.thickness),
+      [8, 8, 20],
+    );
+    assert.equal(commands.length, 2);
+
+    await choose("type-highlight");
+    assert.equal(asked[2].width, "Thick");
+    const data = named(calls, "deserialize").map(([, each]) => each);
+    assert.deepEqual(
+      JSON.parse(
+        JSON.stringify(
+          data.map(({ annotationType, color, thickness, opacity, inkLists }) => ({ annotationType, color, thickness, opacity, inkLists })),
+        ),
+      ),
+      [0, 1].map(() => ({ annotationType: 9, color: [128, 235, 255], thickness: 20, opacity: 1, inkLists: [[100, 700, 300, 700]] })),
+    );
+    assert.deepEqual(named(calls, "remove").map(([, id]) => id), ["a", "b"]);
+    assert.equal(commands.length, 3, "the highlights built add no steps of their own");
+    commands[2].undo();
+    assert.deepEqual(named(calls, "remove").map(([, id]) => id), ["a", "b", "built 1", "built 2"]);
+    assert.deepEqual(named(calls, "addOrRebuild").slice(-2).map(([, id]) => id), ["a", "b"]);
+  });
+
+  it("repeats src/shared/tools.js's stroke colours and widths", async () => {
+    const { STROKE_COLOURS, STROKE_WIDTHS } = await import("../../src/shared/tools.js");
+    for (const list of [STROKE_COLOURS, STROKE_WIDTHS]) {
+      const literal = list.map((entry) => `[${entry.map((part) => JSON.stringify(part)).join(", ")}]`).join(",\\s*");
+      assert.match(BRIDGE, new RegExp(literal.replace(/[[\]]/g, "\\$&")));
+    }
   });
 });

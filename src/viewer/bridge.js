@@ -233,6 +233,46 @@
   const SELECTABLE = new Set(["ink", "highlight", "freetext", "stamp"]);
 
   /**
+   * The colours the page menu gives selected strokes: a name, Pencil's shade
+   * and Highlight's, as `STROKE_COLOURS` in src/shared/tools.js has them.
+   * @type {ReadonlyArray<readonly [string, string, string]>}
+   */
+  const STROKE_COLOURS = [
+    ["Black", "#000000", "#bdc1c6"],
+    ["Grey", "#5f6368", "#dadce0"],
+    ["Red", "#d93025", "#ff4f5f"],
+    ["Orange", "#e37400", "#ffcc80"],
+    ["Yellow", "#f9ab00", "#ffff98"],
+    ["Green", "#188038", "#53ffbc"],
+    ["Blue", "#1a73e8", "#80ebff"],
+    ["Purple", "#9334e6", "#e1c4ff"],
+    ["Pink", "#e52592", "#ffcbe6"],
+  ];
+
+  /**
+   * The line widths the page menu gives selected strokes: a name, Pencil's
+   * width and Highlight's, in points, as `STROKE_WIDTHS` in
+   * src/shared/tools.js has them.
+   * @type {ReadonlyArray<readonly [string, number, number]>}
+   */
+  const STROKE_WIDTHS = [
+    ["ExtraFine", 1, 8],
+    ["Fine", 2, 12],
+    ["Medium", 4, 16],
+    ["Thick", 8, 20],
+    ["ExtraThick", 14, 24],
+  ];
+
+  /**
+   * `AnnotationEditorParamsType`'s INK_COLOR, INK_THICKNESS,
+   * HIGHLIGHT_COLOR and HIGHLIGHT_THICKNESS in src/shared/util.js.
+   */
+  const INK_COLOR = 21;
+  const INK_THICKNESS = 22;
+  const HIGHLIGHT_COLOR = 31;
+  const HIGHLIGHT_THICKNESS = 32;
+
+  /**
    * A press of the select or screenshot tool that moves less than this, in
    * CSS pixels, is a click.
    */
@@ -843,6 +883,15 @@
    * @property {boolean} editable whether pdf.js lets the document have new
    *   annotations, for Paste and Add Image from File…
    * @property {boolean} images whether images are selected, for Send to Back
+   * @property {boolean} strokes whether Pencil's drawings or highlights are
+   *   selected, for Colour
+   * @property {boolean} shaped whether Pencil's drawings or free highlights
+   *   are selected, for Line Width and Pen Type
+   * @property {string} colour the name in STROKE_COLOURS of the colour all
+   *   those have, or ""
+   * @property {string} width the name in STROKE_WIDTHS of the width all
+   *   drawings and free highlights selected have, or ""
+   * @property {"ink" | "highlight" | ""} type what they all are, or ""
    */
 
   /** @type {Place | null} where the page menu's Paste goes, until its paste event comes */
@@ -2840,8 +2889,11 @@
         );
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
-      // Not in the middle of a stroke, which saving would end.
-      const later = (hasPageChanges(app) && isUndoBarShown()) || isDrawing() || textBox !== null;
+      // Not in the middle of a stroke, which saving would end, nor while a
+      // menu of the toolbar is open, which would close as saving disables
+      // its button (updatePageButtons()), taking its focus.
+      const later =
+        (hasPageChanges(app) && isUndoBarShown()) || isDrawing() || textBox !== null || isMenuOpen();
       if (later) scheduleAutosave(app);
       else saveNow(app);
     }, delay);
@@ -5292,12 +5344,7 @@
     insert.addEventListener("click", () => {
       backgrounds.hidden = !backgrounds.hidden;
       insert.setAttribute("aria-expanded", String(!backgrounds.hidden));
-      // Still in the window, now that it's taller.
-      const menu = document.getElementById("pdflionPageMenu");
-      const box = menu?.getBoundingClientRect();
-      if (menu && box && box.bottom > window.innerHeight) {
-        menu.style.top = `${Math.max(0, window.innerHeight - box.height)}px`;
-      }
+      keepMenuInWindow();
     });
     const separator = () => createElement("div", { className: "horizontalToolbarSeparator" });
     showOwnMenu(at, [
@@ -5410,14 +5457,15 @@
         ),
       ),
     );
-    pencil.after(
-      createElement(
-        "div",
-        { id: "pdflionEditorEraser", className: "toolbarButtonWithContainer" },
-        button,
-        box,
-      ),
+    const container = createElement(
+      "div",
+      { id: "pdflionEditorEraser", className: "toolbarButtonWithContainer" },
+      button,
+      box,
     );
+    pencil.after(container);
+    // Pencil and the eraser come first, before Highlight.
+    document.getElementById("editorHighlight")?.before(pencil, container);
     const cursor = createElement("div", { id: "pdflionEraserCursor", hidden: true });
     outerContainer.append(cursor);
     return { button, box, modes: { line: line.input, object: object.input }, size, cursor };
@@ -6058,8 +6106,11 @@
    * @returns {Record<AreaToolName, HTMLButtonElement> | null}
    */
   function addAreaTools(app) {
+    // After pdf.js's text tool, which PDFLion's Text follows (addTextTool()).
     const after =
-      document.getElementById("pdflionEditorEraser") ?? document.getElementById("editorInk");
+      document.getElementById("editorFreeText") ??
+      document.getElementById("pdflionEditorEraser") ??
+      document.getElementById("editorInk");
     const outerContainer = document.getElementById("outerContainer");
     if (!after || !outerContainer) return null;
     /**
@@ -8363,6 +8414,270 @@
 
   /**
    * @param {any} app
+   * @returns {any[]} Pencil's drawings and the highlights pdf.js has
+   *   selected, in a tool, on every page
+   */
+  function selectedStrokes(app) {
+    const ui = uiManager(app);
+    if (!ui?.hasSelection || !isToolMode(app.pdfViewer?.annotationEditorMode)) return [];
+    /** @type {Set<any>} */
+    const strokes = new Set();
+    for (let index = 0; index < (app.pdfViewer.pagesCount ?? 0); index++) {
+      for (const editor of ui.getEditors(index)) {
+        const kind = editor.editorType;
+        if (editor.isSelected && !editor.deleted && (kind === "ink" || kind === "highlight")) strokes.add(editor);
+      }
+    }
+    return [...strokes];
+  }
+
+  /**
+   * @param {any} editor Pencil's drawing or a highlight
+   * @returns {boolean} whether it has a width and can be the other kind: a
+   *   drawing or a free highlight, not a text highlight, which is boxes
+   */
+  function isShaped(editor) {
+    return editor.editorType === "ink" || !!editor._drawOutlines?.isFree;
+  }
+
+  /**
+   * @param {any[]} editors Pencil's drawings and highlights
+   * @returns {Pick<PageMenuOptions, "strokes" | "shaped" | "colour" | "width" | "type">}
+   *   what the page menu offers them, and what they all have
+   */
+  function strokeState(editors) {
+    const shaped = editors.filter(isShaped);
+    /** @param {string[]} values @returns {string} the one value, or "" */
+    const one = (values) => (new Set(values).size === 1 ? values[0] : "");
+    const type = one(shaped.map((editor) => editor.editorType));
+    return {
+      strokes: editors.length > 0,
+      shaped: shaped.length > 0,
+      colour: one(editors.map(strokeColourName)),
+      width: one(shaped.map(strokeWidthName)),
+      type: type === "ink" || type === "highlight" ? type : "",
+    };
+  }
+
+  /**
+   * @param {any} editor
+   * @returns {string} the name in STROKE_COLOURS of its colour, in its
+   *   kind's shade, or ""
+   */
+  function strokeColourName(editor) {
+    const hex = String(editor.color ?? "").toLowerCase();
+    const shade = editor.editorType === "ink" ? 1 : 2;
+    return STROKE_COLOURS.find((colour) => colour[shade] === hex)?.[0] ?? "";
+  }
+
+  /**
+   * @param {any} editor a drawing or a free highlight
+   * @returns {string} the name in STROKE_WIDTHS of its width, or ""
+   */
+  function strokeWidthName(editor) {
+    const ink = editor.editorType === "ink";
+    const thickness = editor._drawingOptions?.[ink ? "stroke-width" : "thickness"];
+    return STROKE_WIDTHS.find((width) => width[ink ? 1 : 2] === thickness)?.[0] ?? "";
+  }
+
+  /** @type {Promise<void>} the strokes' changes, one after the other */
+  let strokesDone = Promise.resolve();
+
+  /**
+   * Gives the strokes selected a colour, a width or a kind from the page
+   * menu, as one step to undo. A colour goes in each kind's shade. Pencil's
+   * drawings and new highlights change in place, through pdf.js's own
+   * updateParams(). A drawing made a highlight, or a highlight a drawing,
+   * is built anew through the layer's deserialize(), as the eraser builds
+   * pieces, keeping its colour and width by name where they have one: a
+   * highlight for each of a drawing's strokes. So is a highlight of the
+   * file given a width, which pdf.js wouldn't save (#hasElementChanged() in
+   * src/display/editor/highlight.js compares only its colour).
+   *
+   * @param {any} app
+   * @param {{ colour?: string, width?: string, type?: string }} change
+   */
+  function changeStrokes(app, change) {
+    const editors = selectedStrokes(app);
+    strokesDone = strokesDone
+      .then(() => restyleStrokes(app, editors, change))
+      .catch((error) => console.error("Couldn't change the strokes:", error));
+  }
+
+  /**
+   * @param {any} app
+   * @param {any[]} editors
+   * @param {{ colour?: string, width?: string, type?: string }} change
+   */
+  async function restyleStrokes(app, editors, { colour, width, type }) {
+    const ui = uiManager(app);
+    const shades = STROKE_COLOURS.find(([name]) => name === colour);
+    const widths = STROKE_WIDTHS.find(([name]) => name === width);
+    const kind = type === "ink" || type === "highlight" ? type : null;
+    if (!ui || !editors.length || !(shades || widths || kind)) return;
+    logAction("Strokes", `${colour ? "colour" : width ? "width" : "type"} of ${editors.length}`);
+    /** @type {[any, number, unknown][]} each editor changed in place, pdf.js's parameter and its value */
+    const updates = [];
+    /** @type {[any, object[]][]} each editor built anew, and what deserialize() builds it from */
+    const rebuilds = [];
+    for (const editor of editors) {
+      const ink = editor.editorType === "ink";
+      if (shades) {
+        updates.push([editor, ink ? INK_COLOR : HIGHLIGHT_COLOR, ink ? shades[1] : shades[2]]);
+      } else if (!isShaped(editor)) {
+        continue;
+      } else if (widths && ink) {
+        updates.push([editor, INK_THICKNESS, widths[1]]);
+      } else if (widths && !editor.annotationElementId) {
+        updates.push([editor, HIGHLIGHT_THICKNESS, widths[2]]);
+      } else if (widths) {
+        const copy = highlightCopy(editor);
+        if (copy) rebuilds.push([editor, [{ ...copy, thickness: widths[2] }]]);
+      } else if (kind && kind !== editor.editorType) {
+        const data = ink ? inkAsHighlights(editor) : highlightAsInk(editor);
+        if (data.length) rebuilds.push([editor, data]);
+      }
+    }
+    /** @type {[any, any[]][]} */
+    const built = [];
+    for (const [editor, data] of rebuilds) {
+      const layer = ui.getLayer(editor.pageIndex);
+      const made = [];
+      for (const each of data) {
+        const piece = layer && (await layer.deserialize(each));
+        if (piece) made.push(piece);
+      }
+      if (made.length && made.length === data.length) built.push([editor, made]);
+    }
+    /** @type {any[]} */
+    const commands = [];
+    const addCommands = ui.addCommands;
+    // pdf.js adds a step to undo for each editor, which replaces the one
+    // before of its type (`overwriteIfSameType`), so only the last editor's
+    // change would be undone: they're taken here, into one step.
+    ui.addCommands = (/** @type {any} */ params) => {
+      if (params.mustExec) params.cmd();
+      commands.push(params);
+    };
+    try {
+      for (const [editor, param, value] of updates) {
+        if (!editor.deleted) editor.updateParams(param, value);
+      }
+    } finally {
+      ui.addCommands = addCommands;
+    }
+    for (const [editor, made] of built) {
+      editor.remove();
+      for (const piece of made) addWithoutUndo(ui.getLayer(editor.pageIndex), piece);
+    }
+    for (const { post } of commands) post?.();
+    if (!commands.length && !built.length) return;
+    ui.addCommands({
+      cmd: () => {
+        for (const { cmd, post } of commands) {
+          cmd();
+          post?.();
+        }
+        for (const [editor, made] of built) {
+          editor.remove();
+          for (const piece of made) restoreEditor(ui, piece);
+        }
+      },
+      undo: () => {
+        for (const { undo, post } of [...commands].reverse()) {
+          undo();
+          post?.();
+        }
+        for (const [editor, made] of built) {
+          for (const piece of made) piece.remove();
+          restoreEditor(ui, editor);
+        }
+      },
+      mustExec: false,
+    });
+    // What was built anew stays selected, to change again.
+    if (areaTool === "select") {
+      for (const [, made] of built) {
+        for (const piece of made) if (!piece.isSelected) ui.toggleSelected(piece);
+      }
+    }
+  }
+
+  /**
+   * @param {any} editor Pencil's drawing
+   * @returns {object[]} a free highlight for each of its strokes, as data
+   *   the highlight's deserialize() takes, in its colour and width by name
+   */
+  function inkAsHighlights(editor) {
+    const data = editor.serialize(true);
+    const strokes = data?.paths?.points;
+    if (!strokes?.length) return [];
+    const width = nearestWidth(data.thickness, 1);
+    return [...strokes].map((stroke) => ({
+      annotationType: EDITOR_HIGHLIGHT,
+      pageIndex: editor.pageIndex,
+      rect: data.rect,
+      rotation: editor.rotation,
+      color: otherShade(data.color, 2),
+      opacity: 1,
+      thickness: width[2],
+      inkLists: [Array.from(stroke)],
+    }));
+  }
+
+  /**
+   * @param {any} editor a free highlight
+   * @returns {object[]} Pencil's drawing of its line, as data the drawing's
+   *   deserialize() takes, in its colour and width by name
+   */
+  function highlightAsInk(editor) {
+    const copy = /** @type {any} */ (highlightCopy(editor));
+    const [line] = copy?.inkLists ?? [];
+    if (!line) return [];
+    const width = nearestWidth(copy.thickness ?? 12, 2);
+    return [
+      {
+        annotationType: EDITOR_INK,
+        color: otherShade(copy.color, 1),
+        thickness: width[1],
+        opacity: 1,
+        paths: { points: [Float32Array.from(line)] },
+        // pdf.js replaces it with the box around the line.
+        rect: copy.rect,
+        rotation: copy.rotation,
+      },
+    ];
+  }
+
+  /**
+   * @param {number} thickness
+   * @param {1 | 2} shade Pencil's widths, or Highlight's
+   * @returns {readonly [string, number, number]} the width of STROKE_WIDTHS
+   *   nearest it
+   */
+  function nearestWidth(thickness, shade) {
+    let nearest = STROKE_WIDTHS[0];
+    for (const width of STROKE_WIDTHS) {
+      if (Math.abs(width[shade] - thickness) < Math.abs(nearest[shade] - thickness)) nearest = width;
+    }
+    return nearest;
+  }
+
+  /**
+   * @param {number[]} rgb a colour, from 0 to 255
+   * @param {1 | 2} shade Pencil's, or Highlight's
+   * @returns {number[]} the colour in that shade, if it's one of
+   *   STROKE_COLOURS in either, or else as it is
+   */
+  function otherShade(rgb, shade) {
+    const hex = `#${[...rgb].map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
+    const colour = STROKE_COLOURS.find(([, pen, marker]) => pen === hex || marker === hex);
+    if (!colour) return [...rgb];
+    return [1, 3, 5].map((at) => parseInt(colour[shade].slice(at, at + 2), 16));
+  }
+
+  /**
+   * @param {any} app
    * @param {PointerEvent} down
    * @returns {boolean} whether a long press there opens the page menu: on a
    *   page where the press draws nothing, so not with Pencil, Highlight,
@@ -8408,6 +8723,7 @@
       // Whether pdf.js lets the document have new annotations.
       editable: mode !== EDITOR_DISABLE,
       images: selectedImages(app).length > 0,
+      ...strokeState(selectedStrokes(app)),
     };
     const at = { ...place, clientX: event.clientX, clientY: event.clientY };
     if (typeof window.pdflion.showPageMenu === "function") showHostPageMenu(app, at, options);
@@ -8429,6 +8745,8 @@
     if (chosen === "delete") uiManager(app)?.delete();
     if (chosen === "add-image") pickImage(app, place);
     if (chosen === "send-to-back") void sendImagesToBack(app);
+    const stroke = /^(colour|width|type)-(\w+)$/.exec(chosen ?? "");
+    if (stroke) changeStrokes(app, /** @type {any} */ ({ [stroke[1]]: stroke[2] }));
     const forget = () => {
       if (pastePlace === place) pastePlace = null;
     };
@@ -8437,14 +8755,16 @@
   }
 
   /**
-   * Shows the page's own menu at the place: Cut, Copy, Paste, Delete, Send
-   * to Back, and Add Image from File…, whose picker opens in the tap, as iPadOS requires.
+   * Shows the page's own menu at the place: Cut, Copy, Paste, Delete,
+   * Colour, Line Width and Pen Type, Send to Back, and Add Image from File…,
+   * whose picker opens in the tap, as iPadOS requires.
    *
    * @param {any} app
    * @param {Place} place
    * @param {PageMenuOptions} options
    */
-  function showOwnPageMenu(app, place, { editors, text, editable, images }) {
+  function showOwnPageMenu(app, place, options) {
+    const { editors, text, editable, images } = options;
     const item = ownMenuItem;
     showOwnMenu(place, [
       item("pdflionPageMenuCut", t("cut"), editors, () => {
@@ -8456,10 +8776,89 @@
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuDelete", t("delete"), editors, () => uiManager(app)?.delete()),
       createElement("div", { className: "horizontalToolbarSeparator" }),
+      ...ownStrokeItems(app, options),
+      createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuSendToBack", t("sendToBack"), images, () => void sendImagesToBack(app)),
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuAddImage", t("addImage"), editable, () => pickImage(app, place)),
     ]);
+  }
+
+  /**
+   * The page's own menu's Colour, Line Width and Pen Type, each with its
+   * choices below it, as items that open and close under it, as the
+   * thumbnails' menu shows Insert Page's backgrounds, with a check by what
+   * the strokes selected have.
+   *
+   * @param {any} app
+   * @param {PageMenuOptions} options
+   * @returns {HTMLElement[]}
+   */
+  function ownStrokeItems(app, { strokes, shaped, colour, width, type }) {
+    /**
+     * @param {string} name the group's, for its ids
+     * @param {string} text the native menu's label
+     * @param {boolean} enabled
+     * @param {[string, string, boolean, string?][]} choices each one's name,
+     *   label, whether it's checked, and its swatch, if any
+     * @returns {HTMLElement[]} the group's item and its choices
+     */
+    const group = (name, text, enabled, choices) => {
+      const opener = ownMenuItem(`pdflionPageMenu-${name}`, plainLabel(t(text)), enabled, () => {}, false);
+      opener.classList.add("pdflionPageMenuGroup");
+      const list = createElement(
+        "div",
+        { id: `pdflionPageMenu-${name}s`, className: "pdflionPageMenuChoices", hidden: true },
+        ...choices.map(([choice, label, checked, swatch]) => {
+          const button = ownMenuItem(`pdflionPageMenu-${name}-${choice}`, plainLabel(t(label)), enabled, () =>
+            changeStrokes(app, /** @type {any} */ ({ [name]: choice })),
+          );
+          button.setAttribute("role", "menuitemradio");
+          button.setAttribute("aria-checked", String(checked));
+          if (swatch) {
+            const mark = createElement("span", { className: "pdflionSwatch" });
+            mark.style.setProperty("--swatch", swatch);
+            button.prepend(mark);
+          }
+          return button;
+        }),
+      );
+      opener.setAttribute("aria-expanded", "false");
+      opener.setAttribute("aria-controls", list.id);
+      opener.addEventListener("click", () => {
+        list.hidden = !list.hidden;
+        opener.setAttribute("aria-expanded", String(!list.hidden));
+        keepMenuInWindow();
+      });
+      return [opener, list];
+    };
+    return [
+      ...group(
+        "colour",
+        "menuStrokeColour",
+        strokes,
+        STROKE_COLOURS.map(([name, pen]) => [name, `menuStrokeColour${name}`, name === colour, pen]),
+      ),
+      ...group(
+        "width",
+        "menuStrokeWidth",
+        shaped,
+        STROKE_WIDTHS.map(([name]) => [name, `menuStrokeWidth${name}`, name === width]),
+      ),
+      ...group("type", "menuStrokeType", shaped, [
+        ["ink", "menuStrokeTypeInk", type === "ink"],
+        ["highlight", "menuStrokeTypeHighlight", type === "highlight"],
+      ]),
+    ];
+  }
+
+  /** Keeps the page's own menu in the window, once it's taller. */
+  function keepMenuInWindow() {
+    const menu = document.getElementById("pdflionPageMenu");
+    const box = menu?.getBoundingClientRect();
+    if (menu && box && box.bottom > window.innerHeight) {
+      menu.style.top = `${Math.max(0, window.innerHeight - box.height)}px`;
+    }
   }
 
   /**
@@ -10157,6 +10556,15 @@
     return { group, separator, more, moreButton, items, closeMenu };
   }
 
+  /** @type {Set<HTMLElement>} the menus of followMenu() that are open */
+  const openMenus = new Set();
+
+  /** @returns {boolean} whether a menu of followMenu() is open, and still in the page */
+  function isMenuOpen() {
+    for (const menu of openMenus) if (!menu.isConnected) openMenus.delete(menu);
+    return openMenus.size > 0;
+  }
+
   /**
    * Makes the ★ menu work like pdf.js's menus (web/menu.js): its button opens
    * and closes it, the arrow keys, Home, End and an item's first letter move
@@ -10175,6 +10583,7 @@
       if (!open) return;
       open.abort();
       open = null;
+      openMenus.delete(menu);
       menu.classList.toggle("hidden", true);
       button.setAttribute("aria-expanded", "false");
       if (menu.contains(document.activeElement)) button.focus();
@@ -10188,6 +10597,7 @@
       if (!open) {
         open = new AbortController();
         const { signal } = open;
+        openMenus.add(menu);
         menu.classList.toggle("hidden", false);
         button.setAttribute("aria-expanded", "true");
         window.addEventListener(
