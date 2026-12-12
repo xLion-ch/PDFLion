@@ -275,6 +275,18 @@ async function controlledByServiceWorker() {
   const controlled = new Promise((resolve) =>
     serviceWorker.addEventListener("controllerchange", resolve, { once: true }),
   );
+  // A page the worker already controls has the app, and starts with the
+  // worker's registration: WebKit has been seen to leave register()
+  // unsettled for such a page too, which would keep an installed app from
+  // starting. Registering again would only check for a new version, which
+  // followUpdates() does.
+  if (serviceWorker.controller) {
+    const existing = await registrationOf(serviceWorker);
+    if (existing?.active) {
+      sessionStorage.removeItem(RELOADED_KEY);
+      return existing;
+    }
+  }
   const registration = await registered(serviceWorker);
   if (serviceWorker.controller) return registration;
   // Without an active worker, the first install, which may fail.
@@ -298,6 +310,23 @@ async function controlledByServiceWorker() {
     failed,
   ]);
   return registration;
+}
+
+/**
+ * @param {ServiceWorkerContainer} serviceWorker
+ * @returns {Promise<ServiceWorkerRegistration | undefined>} the app's
+ *   registration, or undefined if there's none, or the browser doesn't say
+ *   within REGISTER_TIMEOUT
+ */
+async function registrationOf(serviceWorker) {
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(undefined), REGISTER_TIMEOUT);
+  });
+  return Promise.race([serviceWorker.getRegistration(BASE.href).catch(() => undefined), late]).finally(
+    () => clearTimeout(timer),
+  );
 }
 
 /**

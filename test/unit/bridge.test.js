@@ -307,6 +307,8 @@ function loadBridge({
     /** @param {string} tagName */
     constructor(tagName) {
       this.tagName = tagName.toUpperCase();
+      /** Whether it's in the page, which the stand-ins take as given. */
+      this.isConnected = true;
       /** @type {Element[]} */
       this.children = [];
       /**
@@ -5315,6 +5317,25 @@ describe("bridge.js autosave", () => {
     await settle();
     assert.equal(bridge.pdflion.writes.length, 0);
     bridge.document.drawing = false;
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(bridge.pdflion.writes.length, 1);
+  });
+
+  it("waits while a menu of the toolbar is open, which saving would close", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { bridge, storage } = await autosaving({ formData: true });
+    await settle();
+    const [button, menu] = /** @type {any} */ (bridge.toolbar.find((element) => element.id === "pdflionInsertPage"))
+      .children;
+    storage.onSetModified();
+    button.listeners.click();
+    assert.equal(menu.classes.has("hidden"), false);
+    t.mock.timers.tick(2000);
+    await settle();
+    assert.equal(bridge.pdflion.writes.length, 0);
+    assert.equal(button.disabled, false, "its button stays enabled");
+    button.listeners.click();
     t.mock.timers.tick(2000);
     await settle();
     assert.equal(bridge.pdflion.writes.length, 1);

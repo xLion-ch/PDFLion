@@ -2889,8 +2889,11 @@
         );
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
-      // Not in the middle of a stroke, which saving would end.
-      const later = (hasPageChanges(app) && isUndoBarShown()) || isDrawing() || textBox !== null;
+      // Not in the middle of a stroke, which saving would end, nor while a
+      // menu of the toolbar is open, which would close as saving disables
+      // its button (updatePageButtons()), taking its focus.
+      const later =
+        (hasPageChanges(app) && isUndoBarShown()) || isDrawing() || textBox !== null || isMenuOpen();
       if (later) scheduleAutosave(app);
       else saveNow(app);
     }, delay);
@@ -10553,6 +10556,15 @@
     return { group, separator, more, moreButton, items, closeMenu };
   }
 
+  /** @type {Set<HTMLElement>} the menus of followMenu() that are open */
+  const openMenus = new Set();
+
+  /** @returns {boolean} whether a menu of followMenu() is open, and still in the page */
+  function isMenuOpen() {
+    for (const menu of openMenus) if (!menu.isConnected) openMenus.delete(menu);
+    return openMenus.size > 0;
+  }
+
   /**
    * Makes the ★ menu work like pdf.js's menus (web/menu.js): its button opens
    * and closes it, the arrow keys, Home, End and an item's first letter move
@@ -10571,6 +10583,7 @@
       if (!open) return;
       open.abort();
       open = null;
+      openMenus.delete(menu);
       menu.classList.toggle("hidden", true);
       button.setAttribute("aria-expanded", "false");
       if (menu.contains(document.activeElement)) button.focus();
@@ -10584,6 +10597,7 @@
       if (!open) {
         open = new AbortController();
         const { signal } = open;
+        openMenus.add(menu);
         menu.classList.toggle("hidden", false);
         button.setAttribute("aria-expanded", "true");
         window.addEventListener(

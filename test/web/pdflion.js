@@ -45,6 +45,13 @@ const CONTEXT_OPTIONS = [
  */
 const REGISTER_STALL = 15_000;
 
+/**
+ * How long a registered service worker may take to download the app and
+ * control the page before its install counts as stalled, in ms: on CI it
+ * takes a few seconds.
+ */
+const CONTROL_STALL = 45_000;
+
 /** How many browsers a test's profile gets, for registrations that stall. */
 const INSTALL_ATTEMPTS = 3;
 
@@ -55,7 +62,9 @@ const INSTALL_ATTEMPTS = 3;
  * WebKit on GitHub's macOS runners has left the first registration in a new
  * profile unsettled, a launch in about fifty: it fetches sw.js and nothing
  * more, not the modules sw.js imports, and the shell's reload doesn't
- * help, since the browser never fetches sw.js again. Another browser does.
+ * help, since the browser never fetches sw.js again. getRegistration() may
+ * answer the registration all the same, whose worker never installs.
+ * Another browser does.
  *
  * @param {import("@playwright/test").BrowserContext} context
  * @returns {Promise<boolean>} whether it installed, rather than stalled
@@ -77,9 +86,7 @@ async function installApp(context) {
     REGISTER_STALL,
   );
   if (!registered) return false;
-  if (!(await within(async () => navigator.serviceWorker.controller !== null, 60_000))) {
-    throw new Error("The app's service worker registered, but never took over the page.");
-  }
+  if (!(await within(async () => navigator.serviceWorker.controller !== null, CONTROL_STALL))) return false;
   await page.goto("about:blank");
   return true;
 }
@@ -125,7 +132,7 @@ export const test = base.extend({
         }
       }
     },
-    { timeout: INSTALL_ATTEMPTS * (REGISTER_STALL + 15_000) + 60_000 },
+    { timeout: INSTALL_ATTEMPTS * (REGISTER_STALL + CONTROL_STALL + 15_000) + 60_000 },
   ],
   page: async ({ context }, use) => {
     await use(context.pages()[0] ?? (await context.newPage()));
