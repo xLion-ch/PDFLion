@@ -1,9 +1,10 @@
 /**
  * The context menu of a document's pages: Cut, Copy, Paste and Delete, for
  * the drawings, text boxes and images pdf.js has selected, the text selected,
- * and what the clipboard holds, Send to Back, for the images selected, and
- * Add Image from File…. bridge.js asks for it on a right click or a long
- * press on a page, and pastes or adds an image at that place.
+ * and what the clipboard holds, Colour, Line Width and Pen Type, for the
+ * strokes selected, Send to Back, for the images selected, and Add Image
+ * from File…. bridge.js asks for it on a right click or a long press on a
+ * page, and pastes or adds an image at that place.
  *
  * Cut, Copy and Paste run here, as the Edit menu's roles do: the page gets
  * the clipboard events with the clipboard's data, without the permission to
@@ -17,10 +18,11 @@
  * The channel names are repeated in src/preload/preload.cjs, which can't
  * import this module.
  */
-import { clipboard, ipcMain, Menu } from "electron";
+import { clipboard, ipcMain, Menu, nativeImage } from "electron";
 import { fromViewer } from "./ipc.js";
 import * as tabs from "./tabs.js";
 import { t } from "../shared/i18n.js";
+import { STROKE_COLOURS, STROKE_WIDTHS } from "../shared/tools.js";
 
 /**
  * @typedef {object} PageMenuOptions what the page has to offer
@@ -31,6 +33,16 @@ import { t } from "../shared/i18n.js";
  *   annotations, which Paste and Add Image from File… add
  * @property {boolean} images whether pdf.js has images selected, which Send
  *   to Back sends under the page's other annotations
+ * @property {boolean} strokes whether Pencil's drawings or highlights are
+ *   selected, whose colour Colour changes
+ * @property {boolean} shaped whether Pencil's drawings or free highlights
+ *   are selected, whose width Line Width changes, and Pen Type their kind
+ * @property {string} colour the name in STROKE_COLOURS of the colour every
+ *   stroke selected has, or "" for none or several
+ * @property {string} width the name in STROKE_WIDTHS of the width every
+ *   drawing and free highlight selected has, or ""
+ * @property {"ink" | "highlight" | ""} type what every drawing and free
+ *   highlight selected is, Pencil's or a highlight, or "" for both
  */
 
 /**
@@ -98,10 +110,89 @@ export function parseThumbnailMenuOptions(value) {
 export function parsePageMenuOptions(value) {
   if (typeof value !== "object" || value === null) return null;
   const fields = /** @type {Record<string, unknown>} */ (value);
-  const names = /** @type {const} */ (["editors", "text", "editable", "images"]);
+  const names = /** @type {const} */ (["editors", "text", "editable", "images", "strokes", "shaped"]);
   if (names.some((name) => typeof fields[name] !== "boolean")) return null;
-  const [editors, text, editable, images] = names.map((name) => fields[name] === true);
-  return { editors, text, editable, images };
+  const [editors, text, editable, images, strokes, shaped] = names.map((name) => fields[name] === true);
+  const colour = STROKE_COLOURS.find(([name]) => name === fields.colour)?.[0] ?? "";
+  const width = STROKE_WIDTHS.find(([name]) => name === fields.width)?.[0] ?? "";
+  const type = fields.type === "ink" || fields.type === "highlight" ? fields.type : "";
+  if (fields.colour !== colour || fields.width !== width || fields.type !== type) return null;
+  return { editors, text, editable, images, strokes, shaped, colour, width, type };
+}
+
+/**
+ * @param {string} hex `#rrggbb`
+ * @returns {Electron.NativeImage} a round swatch of the colour, for a menu
+ *   item, at twice the pixels for Retina screens, with a grey ring
+ */
+function swatch(hex) {
+  const size = 32;
+  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  // BGRA, as toBitmap() gives it on every platform PDFLion runs on.
+  const pixels = Buffer.alloc(size * size * 4);
+  const middle = (size - 1) / 2;
+  const radius = size / 2 - 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const distance = Math.hypot(x - middle, y - middle);
+      // Smooth edges, a pixel wide.
+      const inside = Math.min(1, Math.max(0, radius + 0.5 - distance));
+      const ring = inside - Math.min(1, Math.max(0, radius - 1.5 - distance));
+      const at = (y * size + x) * 4;
+      const fill = 1 - ring * 0.6;
+      pixels[at] = Math.round(blue * fill + 128 * (1 - fill));
+      pixels[at + 1] = Math.round(green * fill + 128 * (1 - fill));
+      pixels[at + 2] = Math.round(red * fill + 128 * (1 - fill));
+      pixels[at + 3] = Math.round(inside * 255);
+    }
+  }
+  return nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 2 });
+}
+
+/**
+ * @param {PageMenuOptions} options
+ * @param {(choice: string) => void} resolve
+ * @returns {Electron.MenuItemConstructorOptions[]} Colour, Line Width and
+ *   Pen Type, whose choices answer `colour-`, `width-` or `type-` and the
+ *   name, with a check by what the strokes selected have
+ */
+function strokeItems({ strokes, shaped, colour, width, type }, resolve) {
+  /**
+   * @param {string} prefix
+   * @param {string} name
+   * @param {string} text
+   * @param {boolean} checked
+   * @returns {Electron.MenuItemConstructorOptions}
+   */
+  const choice = (prefix, name, text, checked) => ({
+    label: t(text),
+    type: "checkbox",
+    checked,
+    click: () => resolve(`${prefix}-${name}`),
+  });
+  return [
+    {
+      label: t("menuStrokeColour"),
+      enabled: strokes,
+      submenu: STROKE_COLOURS.map(([name, pen]) => ({
+        ...choice("colour", name, `menuStrokeColour${name}`, name === colour),
+        icon: swatch(pen),
+      })),
+    },
+    {
+      label: t("menuStrokeWidth"),
+      enabled: shaped,
+      submenu: STROKE_WIDTHS.map(([name]) => choice("width", name, `menuStrokeWidth${name}`, name === width)),
+    },
+    {
+      label: t("menuStrokeType"),
+      enabled: shaped,
+      submenu: [
+        choice("type", "ink", "menuStrokeTypeInk", type === "ink"),
+        choice("type", "highlight", "menuStrokeTypeHighlight", type === "highlight"),
+      ],
+    },
+  ];
 }
 
 /**
@@ -131,12 +222,14 @@ async function clipboardTypes() {
  * @param {Electron.WebContents} webContents the tab's
  * @param {Electron.BrowserWindow} win
  * @param {PageMenuOptions} options
- * @returns {Promise<"paste" | "delete" | "send-to-back" | "add-image" | null>}
- *   Paste, which the page then expects a paste event for, Delete and Send to
- *   Back, which the page carries out, Add Image from File…, for which the
- *   page opens a file picker, or null for anything else, or nothing chosen
+ * @returns {Promise<string | null>} `paste`, which the page then expects a
+ *   paste event for, `delete`, `send-to-back`, and `colour-`, `width-` or
+ *   `type-` and a name of strokeItems(), which the page carries out,
+ *   `add-image`, for which the page opens a file picker, or null for
+ *   anything else, or nothing chosen
  */
-async function showPageMenu(webContents, win, { editors, text, editable, images }) {
+async function showPageMenu(webContents, win, options) {
+  const { editors, text, editable, images } = options;
   const pasteable = editable && canPaste(await clipboardTypes());
   return new Promise((resolve) => {
     /** @param {(contents: Electron.WebContents) => void} run */
@@ -165,6 +258,8 @@ async function showPageMenu(webContents, win, { editors, text, editable, images 
         enabled: editors,
         click: () => resolve("delete"),
       },
+      { type: "separator" },
+      ...strokeItems(options, resolve),
       { type: "separator" },
       {
         label: t("menuSendToBack"),

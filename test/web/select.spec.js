@@ -87,6 +87,9 @@ test("a long press on a page opens its menu, whose Paste puts an image there", a
     "Copy",
     "Paste",
     "Delete",
+    "Colour",
+    "Line Width",
+    "Pen Type",
     "Send to Back",
     "Add Image from File…",
   ]);
@@ -190,6 +193,40 @@ test("the page's own menu deletes what the select tool has selected, and Esc clo
   await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
   await menu.getByRole("menuitem", { name: "Delete" }).click();
   await expect.poll(async () => (await editors(frame)).length).toBe(0);
+});
+
+test("the page's own menu gives a drawing a colour, and makes it a highlight", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [{ middle }] = await editors(frame);
+  const colour = () =>
+    frame.evaluate(() => {
+      const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
+      return [...ui.getEditors(0)].map((/** @type {any} */ editor) => [editor.editorType, String(editor.color).toLowerCase()]);
+    });
+  const menu = frame.locator("#pdflionPageMenu");
+
+  await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
+  // Its choices open below it, with the drawing's own checked.
+  await expect(menu.getByRole("menuitemradio", { name: "Red" })).toBeHidden();
+  await menu.getByRole("menuitem", { name: "Colour" }).click();
+  await expect(menu.getByRole("menuitem", { name: "Colour" })).toHaveAttribute("aria-expanded", "true");
+  await expect(menu.getByRole("menuitemradio", { name: "Black" })).toHaveAttribute("aria-checked", "true");
+  await menu.getByRole("menuitemradio", { name: "Red" }).click();
+  await expect(menu).toBeHidden();
+  await expect.poll(colour).toEqual([["ink", "#d93025"]]);
+
+  await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Pen Type" }).click();
+  await expect(menu.getByRole("menuitemradio", { name: "Pencil" })).toHaveAttribute("aria-checked", "true");
+  await menu.getByRole("menuitemradio", { name: "Highlighter" }).click();
+  await expect.poll(colour).toEqual([["highlight", "#ff4f5f"]]);
+  // Still selected, to change again.
+  expect((await editors(frame))[0].selected).toBe(true);
 });
 
 test("the page's own menu copies a drawing, and its Paste puts it there, though the clipboard shows none of it", async ({

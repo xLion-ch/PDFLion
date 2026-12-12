@@ -842,6 +842,41 @@
   .toolbarButton::before {
     display: none;
   }
+
+  /* Colour, Line Width and Pen Type open their choices below them, set in,
+     with the strokes' own checked (bridge.js's ownStrokeItems()). */
+  .pdflionPageMenuGroup::after {
+    content: "";
+    width: 20px;
+    height: 20px;
+    flex: none;
+    margin-inline-start: auto;
+    mask: url(/pdflion/icons/keyboard_arrow_down.svg) center / contain no-repeat;
+    background-color: var(--toolbar-icon-bg-color);
+  }
+
+  .pdflionPageMenuGroup[aria-expanded="true"]::after {
+    mask-image: url(/pdflion/icons/keyboard_arrow_up.svg);
+  }
+
+  .pdflionPageMenuChoices > .toolbarButton.labeled {
+    gap: 8px;
+    padding-inline-start: 32px;
+
+    &[aria-checked="true"] {
+      background-color: var(--toggled-btn-bg-color);
+    }
+  }
+
+  .pdflionSwatch {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    box-sizing: border-box;
+    border: 1px solid var(--md-sys-color-outline-variant, rgb(0 0 0 / 0.2));
+    border-radius: 50%;
+    background-color: var(--swatch);
+  }
 }
 
 /*
