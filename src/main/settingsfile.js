@@ -106,10 +106,10 @@ export async function importSettings() {
     await showMessage(win, { type: "warning", ...settingsFileError(name, read.error) });
     return;
   }
-  const { eraser, penOnly, favourites, automaticUpdates } = read.settings;
+  const { eraser, colours, penOnly, favourites, automaticUpdates } = read.settings;
   const current = currentToolSettings();
   const added = addFavourites(current.favourites, favourites);
-  const replaced = Object.entries({ eraser, penOnly, automaticUpdates })
+  const replaced = Object.entries({ eraser, colours, penOnly, automaticUpdates })
     .filter(([, value]) => value !== null)
     .map(([setting]) => setting);
   if (replaced.length === 0 && added.added === 0) {
@@ -132,6 +132,7 @@ export async function importSettings() {
 
   updateToolSettings({
     ...(eraser ? { eraser } : {}),
+    ...(colours ? { colours } : {}),
     ...(penOnly !== null ? { penOnly } : {}),
     favourites: added.favourites,
   });

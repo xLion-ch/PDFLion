@@ -213,8 +213,9 @@ test("the page's own menu gives a drawing a colour, and makes it a highlight", a
   await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
   // Its choices open below it, with the drawing's own checked.
   await expect(menu.getByRole("menuitemradio", { name: "Red" })).toBeHidden();
-  await menu.getByRole("menuitem", { name: "Colour" }).click();
-  await expect(menu.getByRole("menuitem", { name: "Colour" })).toHaveAttribute("aria-expanded", "true");
+  const colourItem = menu.getByRole("menuitem", { name: "Colour", exact: true });
+  await colourItem.click();
+  await expect(colourItem).toHaveAttribute("aria-expanded", "true");
   await expect(menu.getByRole("menuitemradio", { name: "Black" })).toHaveAttribute("aria-checked", "true");
   await menu.getByRole("menuitemradio", { name: "Red" }).click();
   await expect(menu).toBeHidden();
@@ -227,6 +228,26 @@ test("the page's own menu gives a drawing a colour, and makes it a highlight", a
   await expect.poll(colour).toEqual([["highlight", "#ff4f5f"]]);
   // Still selected, to change again.
   expect((await editors(frame))[0].selected).toBe(true);
+
+  // Other Colour… opens a colour picker in the tap, whose colour it takes.
+  await frame.evaluate(() => {
+    HTMLInputElement.prototype.showPicker = function () {
+      if (navigator.userActivation && !navigator.userActivation.isActive) {
+        throw new DOMException("No activation", "NotAllowedError");
+      }
+      setTimeout(() => {
+        this.value = "#123456";
+        this.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+  });
+  await page.mouse.click(...(await inPage(frame, middle)), { button: "right" });
+  await colourItem.click();
+  // Highlight's own colours, for a highlight.
+  await expect(menu.getByRole("menuitemradio", { name: "Red" })).toHaveAttribute("aria-checked", "true");
+  await expect(menu.getByRole("menuitemradio", { name: "Yellow" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Other Colour…" }).click();
+  await expect.poll(colour).toEqual([["highlight", "#123456"]]);
 });
 
 test("the page's own menu copies a drawing, and its Paste puts it there, though the clipboard shows none of it", async ({

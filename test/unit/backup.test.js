@@ -16,8 +16,13 @@ import { MAX_FAVOURITES } from "../../src/shared/tools.js";
 
 const pencil = { tool: "ink", color: "#1e66f5", thickness: 2, opacity: 1 };
 const text = { tool: "freetext", color: "#000000", size: 10 };
+const colours = {
+  ink: ["#000000", "#111111", "#222222", "#333333", "#444444"],
+  highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+};
 const toolSettings = {
   eraser: { mode: /** @type {const} */ ("line"), size: 20 },
+  colours,
   penOnly: true,
   favourites: [pencil, text],
 };
@@ -39,7 +44,7 @@ describe("writeSettingsFile", () => {
       version: SETTINGS_VERSION,
       exportedAt: "2026-10-31T14:00:00.000Z",
       exportedBy: { app: "1.0.412", platform: "darwin" },
-      toolSettings: { eraser: { mode: "line", size: 20 }, penOnly: true },
+      toolSettings: { eraser: { mode: "line", size: 20 }, colours, penOnly: true },
       favourites: [pencil, text],
       updates: { automatic: false },
     });
@@ -57,6 +62,7 @@ describe("readSettingsFile", () => {
     assert.deepEqual(readSettingsFile(written), {
       settings: {
         eraser: { mode: "line", size: 20 },
+        colours,
         penOnly: true,
         favourites: [pencil, text],
         automaticUpdates: true,
@@ -71,7 +77,12 @@ describe("readSettingsFile", () => {
   it("drops what it doesn't know, and what's wrong", () => {
     const read = readSettingsFile(
       file({
-        toolSettings: { eraser: { mode: "pixel", size: 10 }, penOnly: "yes", theme: "dark" },
+        toolSettings: {
+          eraser: { mode: "pixel", size: 10 },
+          colours: { ink: ["#000000"], highlight: colours.highlight },
+          penOnly: "yes",
+          theme: "dark",
+        },
         favourites: [pencil, { ...text, size: 1000 }, "ink", pencil, { ...text, script: "x" }],
         updates: { automatic: 1, channel: "beta" },
         windows: [{ x: 0 }],
@@ -80,6 +91,7 @@ describe("readSettingsFile", () => {
     assert.deepEqual(read, {
       settings: {
         eraser: null,
+        colours: null,
         penOnly: null,
         favourites: [pencil, text],
         automaticUpdates: null,
@@ -89,7 +101,7 @@ describe("readSettingsFile", () => {
 
   it("reads a file without settings as one that has none", () => {
     assert.deepEqual(readSettingsFile(file({ favourites: "none" })), {
-      settings: { eraser: null, penOnly: null, favourites: [], automaticUpdates: null },
+      settings: { eraser: null, colours: null, penOnly: null, favourites: [], automaticUpdates: null },
     });
   });
 

@@ -151,7 +151,12 @@ test("Import Settings gives every tab of every window the settings, and the new 
   await fs.writeFile(
     file,
     settingsFile({
-      toolSettings: { eraser: { mode: "line", size: 30 }, penOnly: true, colour: "red" },
+      toolSettings: {
+        eraser: { mode: "line", size: 30 },
+        colours: { ink: ["#111111", "#222222", "#333333", "#444444", "#555555"], highlight: ["#ffff00"] },
+        penOnly: true,
+        colour: "red",
+      },
       favourites: [pencil, text, { ...highlight, thickness: 99 }, highlight],
       updates: { automatic: false },
       window: { x: 0, y: 0 },
@@ -165,6 +170,11 @@ test("Import Settings gives every tab of every window the settings, and the new 
     eraser: { mode: "line", size: 30 },
     select: { mode: "rectangle" },
     pageColors: "original",
+    // The file's are wrong, so they're left out.
+    colours: {
+      ink: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+      highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+    },
     penOnly: true,
     penOnlyChosen: true,
     favourites: [pencil, text, highlight],

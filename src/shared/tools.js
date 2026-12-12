@@ -1,7 +1,9 @@
 /**
  * The tool settings PDFLion remembers, which every tab shares: the eraser's
- * mode and size, how the select tool selects, the pages' colours, whether only a pen draws, and whether that was ever chosen,
- * and the favourites, each a drawing tool with its settings.
+ * mode and size, how the select tool selects, the pages' colours, the
+ * colours Pencil and Highlight offer, whether only a pen draws, and whether
+ * that was ever chosen, and the favourites, each a drawing tool with its
+ * settings.
  * They come from the viewer, whose messages main checks, and from
  * state.json, which an earlier version or a hand edit may have left, so this
  * module checks them, and rebuilds each from its known fields.
@@ -55,10 +57,10 @@ const TOOLS = {
 };
 
 /**
- * The colours the page menu gives selected strokes, by name: each a shade
- * for Pencil, and a lighter one for Highlight, pdf.js's own where it has
- * the colour (`highlightEditorColors` in web/app_options.js). bridge.js
- * repeats them, and the texts name them as `menuStrokeColour` and the name.
+ * The names the menus give colours (colourName()), each with a shade for
+ * Pencil, and a lighter one for Highlight, pdf.js's own where it has the
+ * colour (`highlightEditorColors` in web/app_options.js). bridge.js repeats
+ * them, and the texts name them as `menuStrokeColour` and the name.
  * @type {ReadonlyArray<readonly [string, string, string]>}
  */
 export const STROKE_COLOURS = Object.freeze([
@@ -72,6 +74,74 @@ export const STROKE_COLOURS = Object.freeze([
   ["Purple", "#9334e6", "#e1c4ff"],
   ["Pink", "#e52592", "#ffcbe6"],
 ]);
+
+/** How many colours Pencil and Highlight each offer, which the user can change. */
+export const PRESET_COUNT = 5;
+
+/**
+ * @typedef {object} ColourPresets
+ * @property {string[]} ink Pencil's, each `#rrggbb` in lower case
+ * @property {string[]} highlight Highlight's
+ */
+
+/**
+ * The colours Pencil and Highlight offer until the user changes them:
+ * Highlight's are pdf.js's own (`highlightEditorColors` in
+ * web/app_options.js), and Pencil's go with them, one for one, which Pen
+ * Type follows. bridge.js repeats them.
+ * @type {Readonly<ColourPresets>}
+ */
+export const DEFAULT_COLOURS = Object.freeze({
+  ink: Object.freeze(["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"]),
+  highlight: Object.freeze(["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"]),
+});
+
+/**
+ * @param {unknown} value
+ * @returns {value is string} whether it's a colour as `#rrggbb`
+ */
+export function isHexColour(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+}
+
+/**
+ * @param {unknown} value
+ * @returns {ColourPresets | null} Pencil's and Highlight's colours, in lower
+ *   case, or null unless each has PRESET_COUNT colours
+ */
+export function parseColours(value) {
+  if (!isRecord(value)) return null;
+  /** @param {unknown} list */
+  const colours = (list) =>
+    Array.isArray(list) && list.length === PRESET_COUNT && list.every(isHexColour)
+      ? list.map((colour) => colour.toLowerCase())
+      : null;
+  const ink = colours(value.ink);
+  const highlight = colours(value.highlight);
+  return ink && highlight ? { ink, highlight } : null;
+}
+
+/**
+ * @param {string} hex `#rrggbb`
+ * @returns {string} the name in STROKE_COLOURS of the colour nearest it, in
+ *   either shade, which the menus label it with. bridge.js repeats it.
+ */
+export function colourName(hex) {
+  const parts = (/** @type {string} */ colour) =>
+    [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+  const [r, g, b] = parts(hex);
+  let nearest = STROKE_COLOURS[0][0];
+  let least = Infinity;
+  for (const [name, ...shades] of STROKE_COLOURS) {
+    for (const shade of shades) {
+      const [r2, g2, b2] = parts(shade);
+      // Weighted as the eye sees differences, roughly.
+      const distance = 2 * (r - r2) ** 2 + 4 * (g - g2) ** 2 + 3 * (b - b2) ** 2;
+      if (distance < least) [nearest, least] = [name, distance];
+    }
+  }
+  return nearest;
+}
 
 /**
  * The line widths the page menu gives selected strokes, by name, in points:
@@ -88,7 +158,7 @@ export const STROKE_WIDTHS = Object.freeze([
 ]);
 
 /** What the viewer may change, any of them at once. */
-const SETTINGS = ["eraser", "select", "pageColors", "penOnly", "favourites"];
+const SETTINGS = ["eraser", "select", "pageColors", "colours", "penOnly", "favourites"];
 
 /**
  * Far more than anyone saves. It only keeps the messages and state.json
@@ -112,6 +182,7 @@ export const MAX_FAVOURITES = 500;
  * @property {EraserSettings} eraser
  * @property {SelectSettings} select
  * @property {"original" | "sepia" | "dark"} pageColors
+ * @property {ColourPresets} colours the colours Pencil and Highlight offer
  * @property {boolean} penOnly whether only a pen draws in the drawing tools,
  *   while fingers scroll and zoom, as iPadOS's "Only Draw with Apple Pencil"
  * @property {boolean} penOnlyChosen whether pen-only drawing was ever turned
@@ -157,7 +228,7 @@ export function parseFavourite(value) {
     return eraser && { tool, ...eraser };
   }
   if (typeof tool !== "string" || !Object.hasOwn(TOOLS, tool)) return null;
-  if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) return null;
+  if (!isHexColour(color)) return null;
   /** @type {Record<string, unknown>} */
   const favourite = { tool, color: color.toLowerCase() };
   for (const [name, [min, max]] of Object.entries(TOOLS[tool])) {
@@ -181,7 +252,7 @@ export function parseFavourites(value) {
 
 /**
  * Checks what the viewer sends to change: the eraser's settings, the select
- * tool's, the pages' colours, whether
+ * tool's, the pages' colours, Pencil's and Highlight's colours, whether
  * only a pen draws, the favourites, or several of them.
  *
  * @param {unknown} value
@@ -209,6 +280,11 @@ export function parseToolSettings(value) {
     if (typeof pageColors !== "string" || !PAGE_COLORS.includes(pageColors)) return null;
     settings.pageColors = /** @type {ToolSettings["pageColors"]} */ (pageColors);
   }
+  if (Object.hasOwn(value, "colours")) {
+    const colours = parseColours(value.colours);
+    if (!colours) return null;
+    settings.colours = colours;
+  }
   if (Object.hasOwn(value, "penOnly")) {
     if (typeof value.penOnly !== "boolean") return null;
     settings.penOnly = value.penOnly;
@@ -224,12 +300,13 @@ export function parseToolSettings(value) {
 /**
  * Reads the tool settings as state.json stores them. Whatever's wrong is
  * left out: the eraser's and the select tool's settings fall back to the
- * defaults, the pages show their original colours, pen-only drawing
+ * defaults, the pages show their original colours, Pencil and Highlight
+ * offer their default colours, pen-only drawing
  * is off and unchosen unless it's on or chosen, and favourites that aren't
  * are dropped.
  *
  * @param {unknown} toolSettings the `toolSettings` key: `{ eraser, select,
- *   pageColors, penOnly, penOnlyChosen }`
+ *   pageColors, colours, penOnly, penOnlyChosen }`
  * @param {unknown} favourites the `favourites` key
  * @returns {ToolSettings}
  */
@@ -245,6 +322,10 @@ export function readToolSettings(toolSettings, favourites) {
       typeof settings.pageColors === "string" && PAGE_COLORS.includes(settings.pageColors)
         ? /** @type {ToolSettings["pageColors"]} */ (settings.pageColors)
         : "original",
+    colours: parseColours(settings.colours) ?? {
+      ink: [...DEFAULT_COLOURS.ink],
+      highlight: [...DEFAULT_COLOURS.highlight],
+    },
     penOnly: settings.penOnly === true,
     penOnlyChosen: settings.penOnlyChosen === true,
     favourites: withoutRepeats(list.filter((favourite) => favourite !== null)).slice(
@@ -261,11 +342,12 @@ export function readToolSettings(toolSettings, favourites) {
  * @returns {ToolSettings} the settings with the changes, with pen-only
  *   drawing chosen once a change sets it
  */
-export function changeToolSettings(current, { eraser, select, pageColors, penOnly, favourites }) {
+export function changeToolSettings(current, { eraser, select, pageColors, colours, penOnly, favourites }) {
   return {
     eraser: eraser ?? current.eraser,
     select: select ?? current.select,
     pageColors: pageColors ?? current.pageColors,
+    colours: colours ?? current.colours,
     penOnly: penOnly ?? current.penOnly,
     penOnlyChosen: current.penOnlyChosen || penOnly !== undefined,
     favourites: favourites ?? current.favourites,
