@@ -155,6 +155,13 @@
      * @param {string[]} [items]
      */
     pageDialog: (reason, items) => request("pageDialog", reason, items),
+    /**
+     * Says that the clipboard didn't take a screenshot, and copies it with
+     * Try Again, during the tap, as Safari needs.
+     * @param {Blob} png
+     * @returns {Promise<boolean>} whether it's copied
+     */
+    copyScreenshot: (png) => request("copyScreenshot", png),
     getToolSettings: () => request("getToolSettings"),
     /** @param {object} changes */
     setToolSettings: (changes) => send("setToolSettings", changes),

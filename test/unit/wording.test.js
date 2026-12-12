@@ -113,6 +113,12 @@ describe("wording pageDialog", () => {
       confirm: "Change Pages",
       cancelByDefault: true,
     });
+    assert.deepEqual(pageDialog("screenshot-failed", "a.pdf"), {
+      message: "The screenshot couldn’t be copied.",
+      detail: "The clipboard didn’t take it.",
+      confirm: "Try Again",
+      cancelByDefault: false,
+    });
     assert.deepEqual(pageDialog("rewrite", "a.pdf", ["xmp", "info", "page-labels"]), {
       message: "Saving removes some information from “a.pdf”.",
       detail:

@@ -40,5 +40,12 @@ export async function showPageDialog(tab, reason, items = []) {
     cancelId: confirm ? buttons.indexOf(CANCEL) : 0,
     noLink: true,
   });
-  return confirm !== undefined && buttons[response] === confirm;
+  const confirmed = confirm !== undefined && buttons[response] === confirm;
+  // Try Again writes the clipboard again, which a page may do only with
+  // activation, which a native dialog doesn't give it. Running nothing as a
+  // user gesture does, as runCommand() does.
+  if (confirmed && reason === "screenshot-failed" && !tab.webContents.isDestroyed()) {
+    await tab.webContents.executeJavaScript("void 0", true).catch(() => {});
+  }
+  return confirmed;
 }

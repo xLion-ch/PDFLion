@@ -87,10 +87,12 @@ test("a long press on a page opens its menu, whose Paste puts an image there", a
     "Copy",
     "Paste",
     "Delete",
+    "Send to Back",
     "Add Image from File…",
   ]);
   await expect(menu.getByRole("menuitem", { name: "Cut" })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Delete" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Send to Back" })).toBeDisabled();
   const at = await frame.evaluate(() => /** @type {any} */ (window).pressedAt);
 
   await menu.getByRole("menuitem", { name: "Paste" }).click();
@@ -106,6 +108,40 @@ test("a long press on a page opens its menu, whose Paste puts an image there", a
     .toBeLessThan(3);
   await expect.poll(async () => (await editors(frame))[0].selected).toBe(true);
   await expect(frame.locator("#pdflionEditorSelectButton")).toHaveAttribute("aria-pressed", "true");
+});
+
+test("Send to Back in the page's own menu puts the image selected first on its page", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  await drawStroke(page, frame);
+  await frame.locator("#pdflionEditorSelectButton").click();
+  await expect.poll(async () => (await editors(frame)).length).toBe(1);
+  const [stroke] = await editors(frame);
+  await clipboardWithImage(frame);
+  const menu = frame.locator("#pdflionPageMenu");
+  const below = [stroke.middle[0], stroke.middle[1] + 100];
+  await page.mouse.click(...(await inPage(frame, below)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await expect.poll(async () => (await editors(frame)).find(({ type }) => type === "stamp")?.selected).toBe(true);
+
+  // Not for the drawing.
+  await page.mouse.click(...(await inPage(frame, stroke.middle)), { button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Send to Back" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  const image = /** @type {any} */ ((await editors(frame)).find(({ type }) => type === "stamp"));
+  await page.mouse.click(...(await inPage(frame, image.middle)), { button: "right" });
+  await menu.getByRole("menuitem", { name: "Send to Back" }).click();
+  // The document reopens, with the image in it, first on the page.
+  await expect
+    .poll(() =>
+      frame.evaluate(async () => {
+        const pdfPage = await PDFViewerApplication.pdfDocument?.getPage(1).catch(() => null);
+        return pdfPage && (await pdfPage.getAnnotations()).map((/** @type {any} */ { subtype }) => subtype);
+      }),
+    )
+    .toEqual(["Stamp", "Ink"]);
 });
 
 test("Add Image from File… in the page's menu opens a file picker in the tap, and adds the image", async ({
@@ -574,4 +610,54 @@ test("with pen-only drawing on, a finger drags what's selected, and a pen select
   expect(far.find(({ type }) => type === "touchstart")?.cancelled).toBe(false);
   [editor] = await editors(frame);
   expect(editor.middle).toEqual(moved);
+});
+
+test("a screenshot the clipboard didn't take copies again with Try Again", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  // The viewer's write fails, as Safari's may, and the shell's, during the
+  // tap on Try Again, takes it.
+  await frame.evaluate(() => {
+    Clipboard.prototype.write = async () => {
+      throw new DOMException("Not allowed", "NotAllowedError");
+    };
+  });
+  await page.evaluate(() => {
+    /** @type {any} */ (window).copied = [];
+    Clipboard.prototype.write = async function (/** @type {ClipboardItem[]} */ items) {
+      const png = await items[0].getType("image/png");
+      /** @type {any} */ (window).copied.push(png.size);
+    };
+  });
+  const copies = () => page.evaluate(() => /** @type {any} */ (window).copied.length);
+  await frame.locator("#pdflionEditorScreenshotButton").click();
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 28 };
+  const drag = () =>
+    dispatch(frame, FIRST_PAGE, [
+      { ...pen, type: "pointerdown", at: [0.2, 0.2] },
+      { ...pen, type: "pointermove", at: [0.3, 0.25] },
+      { ...pen, type: "pointermove", at: [0.4, 0.3] },
+      { ...pen, type: "pointerup", at: [0.4, 0.3] },
+    ]);
+  const dialog = page.locator("dialog.dialog");
+
+  await drag();
+  await expect(dialog).toContainText("The screenshot couldn’t be copied.");
+  await dialog.getByRole("button", { name: "Try Again" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(copies).toBe(1);
+  expect(await page.evaluate(() => /** @type {any} */ (window).copied[0])).toBeGreaterThan(0);
+  await expect(frame.locator("#viewer-alert")).toHaveText("Screenshot copied to the clipboard");
+
+  // Cancel copies nothing.
+  await frame.evaluate(() => {
+    const alert = /** @type {HTMLElement} */ (document.getElementById("viewer-alert"));
+    alert.textContent = "";
+  });
+  await drag();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await copies()).toBe(1);
+  await expect(frame.locator("#viewer-alert")).toHaveText("");
 });

@@ -842,6 +842,7 @@
    * @property {boolean} text whether text is selected, for Copy
    * @property {boolean} editable whether pdf.js lets the document have new
    *   annotations, for Paste and Add Image from File…
+   * @property {boolean} images whether images are selected, for Send to Back
    */
 
   /** @type {Place | null} where the page menu's Paste goes, until its paste event comes */
@@ -1323,6 +1324,7 @@
 
   keepCombinedSignals();
   focusEditorsInPlace();
+  coalesceOnlyNewSamples();
 
   // The page gets key events before the native menu, on macOS and Windows
   // alike, and the menu only gets the ones the page leaves unhandled.
@@ -1391,6 +1393,69 @@
         this.closest?.(".annotationEditorLayer") &&
         !this.closest(".freeTextEditor");
       return focus.call(this, inPlace ? { ...options, preventScroll: true } : options);
+    };
+  }
+
+  /**
+   * Gives each pointermove's coalesced samples only once. pdf.js draws a
+   * stroke from every sample of getCoalescedEvents() (_drawMove() in
+   * src/display/editor/draw.js), but Safari on an iPad gives a pointermove
+   * samples an earlier one already gave, in batches the larger the busier
+   * the page: a stroke went back to where it was a moment before and along
+   * the same way again, which showed as a second line beside the first once
+   * pdf.js smoothed it. So a pointer's samples go to pdf.js only if they're
+   * newer than the last one given, or as new but elsewhere, since samples
+   * may share a millisecond. With none left, pdf.js takes the event's own
+   * point, which is the last sample's, and too close to add.
+   */
+  function coalesceOnlyNewSamples() {
+    const prototype = globalThis.PointerEvent?.prototype;
+    const { getCoalescedEvents } = prototype ?? {};
+    if (typeof getCoalescedEvents !== "function") return;
+    /**
+     * Each pointer's newest samples given: their timeStamp, and where each
+     * of that time was.
+     * @type {Map<number, { time: number, places: Set<string> }>}
+     */
+    const newest = new Map();
+    /** @type {WeakMap<PointerEvent, PointerEvent[]>} */
+    const given = new WeakMap();
+    /** Samples left out since the stroke started, for the action log. */
+    let repeated = 0;
+    window.addEventListener(
+      "pointerdown",
+      ({ pointerId, timeStamp, clientX, clientY }) => {
+        newest.set(pointerId, { time: timeStamp, places: new Set([`${clientX},${clientY}`]) });
+        repeated = 0;
+      },
+      true,
+    );
+    for (const type of ["pointerup", "pointercancel"]) {
+      window.addEventListener(type, (event) => {
+        newest.delete(/** @type {PointerEvent} */ (event).pointerId);
+        if (repeated) logAction("Pencil", `${repeated} repeated samples left out`);
+        repeated = 0;
+      });
+    }
+    prototype.getCoalescedEvents = function () {
+      const known = given.get(this);
+      if (known) return known;
+      const samples = getCoalescedEvents.call(this);
+      const last = newest.get(this.pointerId);
+      if (!last) return samples;
+      const fresh = samples.filter(({ timeStamp, clientX, clientY }) => {
+        const place = `${clientX},${clientY}`;
+        if (timeStamp < last.time || (timeStamp === last.time && last.places.has(place))) return false;
+        if (timeStamp > last.time) {
+          last.time = timeStamp;
+          last.places.clear();
+        }
+        last.places.add(place);
+        return true;
+      });
+      repeated += samples.length - fresh.length;
+      given.set(this, fresh);
+      return fresh;
     };
   }
 
@@ -1500,6 +1565,7 @@
       followToolsMenu(app);
       followZoomMenu(app);
       followEditorChanges(app);
+      followFileImages(app);
       followPencilStrokes(app);
       followLines(app);
       app.eventBus.on("documentloaded", () => {
@@ -1913,6 +1979,59 @@
       ...entries.filter(isImage),
       ...entries.filter((entry) => isNew(entry[0]) && !isImage(entry)),
     ]);
+  }
+
+  /**
+   * Keeps the file's images sharp while a tool is on. pdf.js then makes each
+   * one an image editor, whose picture is a copy of the image as the page
+   * was rendered then (`getFromCanvas()` in src/display/editor/tools.js),
+   * which it keeps, so that zooming in afterwards showed it blurred. pdf.js
+   * renders each again with the page, as its annotation layer's `canvas`,
+   * at every zoom and in the detail view, so the editor takes each of a
+   * new size through `setCanvas()`, as pdf.js does for a canvas it missed,
+   * which adds a canvas to the editor in place of its own. The copy it
+   * took before is closed, so that only the zoom shown is kept. The file
+   * is untouched: pdf.js saves a moved image without its picture.
+   *
+   * @param {any} app
+   */
+  function followFileImages(app) {
+    /** @type {WeakMap<object, { width: number, height: number, data: any }>} the picture each editor now has from here */
+    const pictures = new WeakMap();
+    let count = 0;
+    /** @param {number} pageNumber */
+    const sharpen = (pageNumber) => {
+      const ui = uiManager(app);
+      const layer = app.pdfViewer?.getPageView(pageNumber - 1)?.annotationLayer?.annotationLayer;
+      if (!ui || typeof layer?.getEditableAnnotation !== "function") return;
+      for (const editor of ui.getEditors(pageNumber - 1)) {
+        if (editor.editorType !== "stamp" || !editor.annotationElementId || !editor.div) continue;
+        const element = layer.getEditableAnnotation(editor.annotationElementId);
+        const canvas = element?.canvas;
+        if (!(canvas instanceof HTMLCanvasElement) || typeof editor.setCanvas !== "function") continue;
+        const before = pictures.get(editor);
+        if (before && before.width === canvas.width && before.height === canvas.height) continue;
+        const key = `${editor.annotationElementId}_pdflion_${++count}`;
+        const shown = [...editor.div.querySelectorAll(":scope > canvas")];
+        editor.setCanvas(key, canvas);
+        if (editor.div.querySelectorAll(":scope > canvas").length === shown.length) continue;
+        for (const old of shown) old.remove();
+        // The cache's entry setCanvas() made, to close it once replaced.
+        const data = ui.imageManager.getFromCanvas(key, canvas);
+        if (before?.data?.bitmap) {
+          before.data.bitmap.close?.();
+          before.data.bitmap = null;
+        }
+        pictures.set(editor, { width: canvas.width, height: canvas.height, data });
+      }
+    };
+    const later = (/** @type {{ pageNumber: number }} */ { pageNumber }) =>
+      queueMicrotask(() => sharpen(pageNumber));
+    app.eventBus.on("annotationlayerrendered", later);
+    app.eventBus.on("editorsrendered", later);
+    app.eventBus.on("pagerendered", (/** @type {{ pageNumber: number, isDetailView?: boolean }} */ event) => {
+      if (event.isDetailView) later(event);
+    });
   }
 
   /**
@@ -3076,6 +3195,122 @@
    */
   function rightAngle(angle) {
     return angle % 90 === 0 ? ((angle % 360) + 360) % 360 : 0;
+  }
+
+  /**
+   * @param {any} app
+   * @returns {any[]} the images pdf.js has selected, but not signatures
+   */
+  function selectedImages(app) {
+    const ui = uiManager(app);
+    if (!ui?.hasSelection || !isToolMode(app.pdfViewer?.annotationEditorMode)) return [];
+    return [...document.querySelectorAll(".stampEditor.selectedEditor")]
+      .map((div) => ui.getEditor(div.id))
+      .filter((editor) => editor?.isSelected && editor.editorType === "stamp");
+  }
+
+  /**
+   * Sends the selected images to the back: each goes first in its page's
+   * /Annots, under every other annotation, which pdf.js draws, prints and
+   * saves in that order. pdf.js adds new annotations after the file's, so an
+   * image added or moved onto drawings the file already had covers them
+   * otherwise, with no tool on and in the file. It's an incremental update
+   * after the bytes Save would write, as a text box is saved, and the view
+   * stays as it was.
+   *
+   * pdf.js saves a moved image of the file under its own reference, which
+   * finds it, and writes a new one without a name, so that it's found by
+   * its page and rect, the last of them, as new ones go last. After pdf.js's
+   * page tools moved pages, the references are a new file's, so all go by
+   * their rect.
+   *
+   * @param {any} app
+   * @returns {Promise<boolean>} whether the document changed
+   */
+  async function sendImagesToBack(app) {
+    const images = selectedImages(app);
+    if (images.length === 0) return false;
+    const byReference = !hasPageChanges(app);
+    const targets = images.map((editor) => ({
+      pageIndex: editor.pageIndex,
+      rect: [...editor.getPDFRect()],
+      ref: byReference ? referenceOf(editor.annotationElementId) : null,
+    }));
+    logAction("Send to back", `${targets.length} images`);
+    const thaw = freezeView(app);
+    try {
+      return await runPageChange(app, () =>
+        changeDocument(
+          app,
+          app.page,
+          (bytes) =>
+            updateDocument(bytes, (document, lib) => {
+              if (imagesToBack(document, lib, targets) === 0) throw new Error("No image found");
+            }),
+          { bookmark: app.pdfViewer._location?.pdfOpenParams?.replace(/^#/, "") },
+        ),
+      );
+    } finally {
+      void thaw();
+    }
+  }
+
+  /**
+   * @param {unknown} id an annotation's id in pdf.js, such as `12R`, or
+   *   `12R3` for generation 3 (`Ref.toString()` in src/core/primitives.js)
+   * @returns {[number, number] | null} its object and generation numbers
+   */
+  function referenceOf(id) {
+    const match = typeof id === "string" ? /^(\d+)R(\d*)$/.exec(id) : null;
+    return match ? [Number(match[1]), Number(match[2] || 0)] : null;
+  }
+
+  /**
+   * Moves images to the front of their pages' /Annots, in the order given.
+   *
+   * @param {any} document the PDFDocument
+   * @param {any} lib @cantoo/pdf-lib
+   * @param {{ pageIndex: number, rect: number[], ref: [number, number] | null }[]} targets
+   * @returns {number} how many were found
+   */
+  function imagesToBack(document, lib, targets) {
+    const { context } = document;
+    const { PDFDict, PDFName, PDFRef } = lib;
+    /** @param {any} entry @param {number[]} rect */
+    const isImageAt = (entry, rect) => {
+      const dict = context.lookup(entry);
+      if (!(dict instanceof PDFDict) || dict.get(PDFName.of("Subtype"))?.toString() !== "/Stamp") return false;
+      const box = context.lookup(dict.get(PDFName.of("Rect")));
+      const values = box?.asArray?.().map((/** @type {any} */ value) => context.lookup(value)?.asNumber?.());
+      return values?.length === 4 && values.every((value, i) => Math.abs(value - rect[i]) < 0.5);
+    };
+    /** @type {Map<number, any[]>} each page's entries to move */
+    const moving = new Map();
+    for (const { pageIndex, rect, ref } of targets) {
+      if (pageIndex < 0 || pageIndex >= document.getPageCount()) continue;
+      const annots = document.getPage(pageIndex).node.Annots();
+      if (!annots) continue;
+      const entries = moving.get(pageIndex) ?? [];
+      for (let i = annots.size() - 1; i >= 0; i--) {
+        const entry = annots.get(i);
+        const found = ref
+          ? entry instanceof PDFRef && entry.objectNumber === ref[0] && entry.generationNumber === ref[1]
+          : isImageAt(entry, rect);
+        if (found && !entries.includes(entry)) {
+          entries.push(entry);
+          break;
+        }
+      }
+      moving.set(pageIndex, entries);
+    }
+    let count = 0;
+    for (const [pageIndex, entries] of moving) {
+      const annots = document.getPage(pageIndex).node.Annots();
+      for (const entry of entries) annots.remove(annots.indexOf(entry));
+      entries.forEach((entry, i) => annots.insert(i, entry));
+      count += entries.length;
+    }
+    return count;
   }
 
   /**
@@ -7926,18 +8161,51 @@
     } catch (error) {
       copying = Promise.reject(error);
     }
-    copying.then(
-      () => {
-        logAction("Screenshot", "copied");
-        flashMarquee();
-        announce(t("screenshotCopied"));
-      },
-      (error) => {
-        console.error("Couldn't copy the screenshot:", error);
-        if (marquee) marquee.hidden = true;
-        pageDialog("screenshot-failed");
-      },
-    );
+    copying.then(screenshotCopied, (error) => {
+      console.error("Couldn't copy the screenshot:", error);
+      if (marquee) marquee.hidden = true;
+      copyScreenshotAgain(app, rectangle, png);
+    });
+  }
+
+  function screenshotCopied() {
+    logAction("Screenshot", "copied");
+    flashMarquee();
+    announce(t("screenshotCopied"));
+  }
+
+  /**
+   * Says that the clipboard didn't take a screenshot, and copies it again
+   * with Try Again, as often as it's chosen. A host with `copyScreenshot`,
+   * the web app's, asks and copies it itself, during the tap on Try Again,
+   * since Safari takes a write only then. Otherwise main gives the page
+   * activation before it answers, and the bridge copies it, rendered anew if
+   * that failed.
+   *
+   * @param {any} app
+   * @param {{ view: any, x: number, y: number, width: number, height: number }} rectangle
+   * @param {Promise<Blob>} png
+   */
+  async function copyScreenshotAgain(app, rectangle, png) {
+    /** @type {Blob | null} */
+    let image = await png.catch(() => null);
+    if (image && typeof window.pdflion.copyScreenshot === "function") {
+      const copied = await window.pdflion.copyScreenshot(image);
+      logAction("Dialog", `screenshot-failed: ${copied ? "copied" : "no"}`);
+      if (copied) screenshotCopied();
+      return;
+    }
+    while (await pageDialog("screenshot-failed")) {
+      const again = image ? Promise.resolve(image) : screenshotOf(app, rectangle);
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": again })]);
+        screenshotCopied();
+        return;
+      } catch (error) {
+        console.error("Couldn't copy the screenshot again:", error);
+        image ??= await again.catch(() => null);
+      }
+    }
   }
 
   /**
@@ -8139,6 +8407,7 @@
       text: !isToolMode(mode) && !!document.getSelection()?.toString(),
       // Whether pdf.js lets the document have new annotations.
       editable: mode !== EDITOR_DISABLE,
+      images: selectedImages(app).length > 0,
     };
     const at = { ...place, clientX: event.clientX, clientY: event.clientY };
     if (typeof window.pdflion.showPageMenu === "function") showHostPageMenu(app, at, options);
@@ -8159,6 +8428,7 @@
     const chosen = await window.pdflion.showPageMenu(options);
     if (chosen === "delete") uiManager(app)?.delete();
     if (chosen === "add-image") pickImage(app, place);
+    if (chosen === "send-to-back") void sendImagesToBack(app);
     const forget = () => {
       if (pastePlace === place) pastePlace = null;
     };
@@ -8167,14 +8437,14 @@
   }
 
   /**
-   * Shows the page's own menu at the place: Cut, Copy, Paste, Delete, and
-   * Add Image from File…, whose picker opens in the tap, as iPadOS requires.
+   * Shows the page's own menu at the place: Cut, Copy, Paste, Delete, Send
+   * to Back, and Add Image from File…, whose picker opens in the tap, as iPadOS requires.
    *
    * @param {any} app
    * @param {Place} place
    * @param {PageMenuOptions} options
    */
-  function showOwnPageMenu(app, place, { editors, text, editable }) {
+  function showOwnPageMenu(app, place, { editors, text, editable, images }) {
     const item = ownMenuItem;
     showOwnMenu(place, [
       item("pdflionPageMenuCut", t("cut"), editors, () => {
@@ -8185,6 +8455,8 @@
       item("pdflionPageMenuPaste", t("paste"), editable, () => pasteFromClipboard(app, place)),
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuDelete", t("delete"), editors, () => uiManager(app)?.delete()),
+      createElement("div", { className: "horizontalToolbarSeparator" }),
+      item("pdflionPageMenuSendToBack", t("sendToBack"), images, () => void sendImagesToBack(app)),
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuAddImage", t("addImage"), editable, () => pickImage(app, place)),
     ]);

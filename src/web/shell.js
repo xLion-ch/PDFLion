@@ -36,6 +36,7 @@ import {
   removeFavourite,
 } from "../shared/tools.js";
 import {
+  CANCEL,
   CLOSE,
   COPY,
   DELETE,
@@ -740,6 +741,8 @@ const VIEWER_MESSAGES = {
   },
   pageDialog: (tab, reason, items) =>
     isPageDialog(reason, items) ? showPageDialog(tab, reason, items) : false,
+  copyScreenshot: (tab, png) =>
+    png instanceof Blob && png.type === "image/png" ? copyScreenshotAgain(tab, png) : false,
   getToolSettings: () => toolSettings,
   setToolSettings(_tab, changes) {
     const parsed = parseToolSettings(changes);
@@ -850,6 +853,47 @@ async function showPageDialog(tab, reason, items) {
     return false;
   }
   return dialogs.confirm({ message, detail }, confirm, { cancelByDefault });
+}
+
+/**
+ * Says that the clipboard didn't take a screenshot, and copies it again with
+ * Try Again, as often as it's chosen. The shell writes the clipboard itself,
+ * during the tap, since Safari takes a write only then, which the reply to
+ * the viewer would come too late for.
+ *
+ * @param {Tab} tab
+ * @param {Blob} png the screenshot
+ * @returns {Promise<boolean>} whether it's copied
+ */
+async function copyScreenshotAgain(tab, png) {
+  const { message, detail, confirm = OK } = pageDialog("screenshot-failed", tab.name);
+  for (;;) {
+    /** @type {Promise<void> | null} */
+    let copying = null;
+    await dialogs.showDialog(
+      { message, detail },
+      {
+        buttons: [CANCEL, confirm],
+        defaultButton: confirm,
+        cancelButton: CANCEL,
+        onChoose: (button) => {
+          if (button !== confirm) return;
+          try {
+            copying = navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+          } catch (error) {
+            copying = Promise.reject(error);
+          }
+        },
+      },
+    );
+    if (!copying) return false;
+    try {
+      await copying;
+      return true;
+    } catch (error) {
+      console.error("Couldn't copy the screenshot again:", error);
+    }
+  }
 }
 
 /**
