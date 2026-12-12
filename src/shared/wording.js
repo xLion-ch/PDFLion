@@ -121,10 +121,13 @@ const PAGE_DIALOGS = {
     message: (name) => t("ocrFailed", { name }),
     detail: () => t("ocrFailedDetail"),
   },
-  // Not about pages, but the viewer's alert all the same.
+  // Not about pages, but the viewer's prompt all the same. Try Again
+  // copies it again: the web app's shell writes the clipboard itself, during
+  // the tap, which Safari needs, and main gives the page activation first.
   "screenshot-failed": {
     message: () => t("screenshotFailed"),
     detail: () => t("screenshotFailedDetail"),
+    confirm: () => t("tryAgain"),
   },
   rewrite: {
     message: (name) => t("pagesRewrite", { name }),

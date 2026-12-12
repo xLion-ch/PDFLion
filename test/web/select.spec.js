@@ -611,3 +611,53 @@ test("with pen-only drawing on, a finger drags what's selected, and a pen select
   [editor] = await editors(frame);
   expect(editor.middle).toEqual(moved);
 });
+
+test("a screenshot the clipboard didn't take copies again with Try Again", async ({ page }) => {
+  await openAppExplained(page);
+  await openFromHome(page, [TRACEMONKEY]);
+  const frame = await documentFrame(page, NAME);
+  // The viewer's write fails, as Safari's may, and the shell's, during the
+  // tap on Try Again, takes it.
+  await frame.evaluate(() => {
+    Clipboard.prototype.write = async () => {
+      throw new DOMException("Not allowed", "NotAllowedError");
+    };
+  });
+  await page.evaluate(() => {
+    /** @type {any} */ (window).copied = [];
+    Clipboard.prototype.write = async function (/** @type {ClipboardItem[]} */ items) {
+      const png = await items[0].getType("image/png");
+      /** @type {any} */ (window).copied.push(png.size);
+    };
+  });
+  const copies = () => page.evaluate(() => /** @type {any} */ (window).copied.length);
+  await frame.locator("#pdflionEditorScreenshotButton").click();
+  const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 28 };
+  const drag = () =>
+    dispatch(frame, FIRST_PAGE, [
+      { ...pen, type: "pointerdown", at: [0.2, 0.2] },
+      { ...pen, type: "pointermove", at: [0.3, 0.25] },
+      { ...pen, type: "pointermove", at: [0.4, 0.3] },
+      { ...pen, type: "pointerup", at: [0.4, 0.3] },
+    ]);
+  const dialog = page.locator("dialog.dialog");
+
+  await drag();
+  await expect(dialog).toContainText("The screenshot couldn’t be copied.");
+  await dialog.getByRole("button", { name: "Try Again" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(copies).toBe(1);
+  expect(await page.evaluate(() => /** @type {any} */ (window).copied[0])).toBeGreaterThan(0);
+  await expect(frame.locator("#viewer-alert")).toHaveText("Screenshot copied to the clipboard");
+
+  // Cancel copies nothing.
+  await frame.evaluate(() => {
+    const alert = /** @type {HTMLElement} */ (document.getElementById("viewer-alert"));
+    alert.textContent = "";
+  });
+  await drag();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  expect(await copies()).toBe(1);
+  await expect(frame.locator("#viewer-alert")).toHaveText("");
+});

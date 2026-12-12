@@ -8161,18 +8161,51 @@
     } catch (error) {
       copying = Promise.reject(error);
     }
-    copying.then(
-      () => {
-        logAction("Screenshot", "copied");
-        flashMarquee();
-        announce(t("screenshotCopied"));
-      },
-      (error) => {
-        console.error("Couldn't copy the screenshot:", error);
-        if (marquee) marquee.hidden = true;
-        pageDialog("screenshot-failed");
-      },
-    );
+    copying.then(screenshotCopied, (error) => {
+      console.error("Couldn't copy the screenshot:", error);
+      if (marquee) marquee.hidden = true;
+      copyScreenshotAgain(app, rectangle, png);
+    });
+  }
+
+  function screenshotCopied() {
+    logAction("Screenshot", "copied");
+    flashMarquee();
+    announce(t("screenshotCopied"));
+  }
+
+  /**
+   * Says that the clipboard didn't take a screenshot, and copies it again
+   * with Try Again, as often as it's chosen. A host with `copyScreenshot`,
+   * the web app's, asks and copies it itself, during the tap on Try Again,
+   * since Safari takes a write only then. Otherwise main gives the page
+   * activation before it answers, and the bridge copies it, rendered anew if
+   * that failed.
+   *
+   * @param {any} app
+   * @param {{ view: any, x: number, y: number, width: number, height: number }} rectangle
+   * @param {Promise<Blob>} png
+   */
+  async function copyScreenshotAgain(app, rectangle, png) {
+    /** @type {Blob | null} */
+    let image = await png.catch(() => null);
+    if (image && typeof window.pdflion.copyScreenshot === "function") {
+      const copied = await window.pdflion.copyScreenshot(image);
+      logAction("Dialog", `screenshot-failed: ${copied ? "copied" : "no"}`);
+      if (copied) screenshotCopied();
+      return;
+    }
+    while (await pageDialog("screenshot-failed")) {
+      const again = image ? Promise.resolve(image) : screenshotOf(app, rectangle);
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": again })]);
+        screenshotCopied();
+        return;
+      } catch (error) {
+        console.error("Couldn't copy the screenshot again:", error);
+        image ??= await again.catch(() => null);
+      }
+    }
   }
 
   /**

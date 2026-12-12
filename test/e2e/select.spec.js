@@ -6,7 +6,7 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { clickMenu, expect, isEdited, tempDir, test } from "./pdflion.js";
+import { answerMessages, clickMenu, expect, isEdited, tempDir, test } from "./pdflion.js";
 import { writeLabelled } from "./pdfs.js";
 
 /** @typedef {import("./pdflion.js").ElectronApplication} ElectronApplication */
@@ -384,6 +384,29 @@ test("the screenshot tool copies a rectangle of the page as an image, drawings t
     expect((await screenshot(app, page, [330, 640], [570, 570])).dark).toBeGreaterThan(100);
     expect((await screenshot(app, page, [330, 540], [570, 500])).dark).toBe(0);
     await expect(page.locator("#pdflionEditorScreenshotButton")).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    await restore();
+  }
+});
+
+test("a screenshot the clipboard didn't take copies again with Try Again", async ({ pdflion }) => {
+  const file = path.join(await tempDir(), "pages.pdf");
+  await writeLabelled(file, 1);
+  const { app, page } = await pdflion([file]);
+  const restore = await keepClipboard(app);
+  try {
+    // The first write fails, and the next goes through.
+    await page.evaluate(() => {
+      const write = Clipboard.prototype.write;
+      Clipboard.prototype.write = function () {
+        Clipboard.prototype.write = write;
+        return Promise.reject(new DOMException("Not allowed", "NotAllowedError"));
+      };
+    });
+    await answerMessages(app, "Try Again");
+    await page.locator("#pdflionEditorScreenshotButton").click();
+    expect((await screenshot(app, page, [40, 760], [240, 680])).dark).toBeGreaterThan(100);
+    expect(await app.evaluate(() => globalThis.messages)).toEqual(["The screenshot couldn’t be copied."]);
   } finally {
     await restore();
   }
