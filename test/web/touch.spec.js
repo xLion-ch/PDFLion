@@ -315,8 +315,24 @@ test("a pinch keeps the paper under the fingers, also where the pages can't scro
     at: /** @type {[number, number]} */ ([0.5, 0.3]),
     identifier: 1,
   };
+  // Counted as they start, since a slow runner may read them only once
+  // they're over.
+  await frame.evaluate(() => {
+    const container = /** @type {HTMLElement & { settles?: number }} */ (document.querySelector("#viewerContainer"));
+    const animate = container.animate;
+    container.settles = 0;
+    container.animate = (...args) => {
+      container.settles = (container.settles ?? 0) + 1;
+      return animate.apply(container, args);
+    };
+  });
   await dispatch(frame, "#viewerContainer", [lift]);
-  expect(await state(0.7)).toMatchObject({ shifted: false, settling: 1 });
+  expect((await state(0.7)).shifted).toBe(false);
+  expect(
+    await frame.evaluate(
+      () => /** @type {HTMLElement & { settles?: number }} */ (document.querySelector("#viewerContainer")).settles,
+    ),
+  ).toBe(1);
   await expect.poll(async () => (await state(0.7)).settling).toBe(0);
   expect((await state(0.7)).share).not.toBeCloseTo(before.share, 1);
 

@@ -645,6 +645,9 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
   } finally {
     await restore();
   }
+  // Closed, so that its window can't cover the next one's, which then
+  // wouldn't render.
+  await app.close();
 
   // Pencil on at 50 %, where pdf.js makes the image an editor, then 300 %.
   ({ app, page } = await pdflion([file]));
