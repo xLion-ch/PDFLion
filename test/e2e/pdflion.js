@@ -39,10 +39,32 @@ export const test = base.extend({
     );
     for (const app of apps) {
       await answerMessages(app, "Don’t Save").catch(() => {});
-      await app.close().catch(() => {}); // it may have quit already
+      await closeOrKill(app);
     }
   },
 });
+
+/** How long an app may take to quit after a test, in ms, before it's killed. */
+const CLOSE_TIME = 15_000;
+
+/**
+ * Quits an app, or kills it if it hasn't quit in CLOSE_TIME, as one on CI's
+ * Mac once didn't, which failed a test that had passed.
+ *
+ * @param {ElectronApplication} app
+ */
+async function closeOrKill(app) {
+  const closed = app.close().catch(() => {}); // it may have quit already
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const late = new Promise((resolve) => (timer = setTimeout(() => resolve(true), CLOSE_TIME)));
+  const killed = await Promise.race([closed.then(() => false), late]);
+  clearTimeout(timer);
+  if (!killed) return;
+  console.warn(`The app didn't quit in ${CLOSE_TIME / 1000} s, so it was killed.`);
+  app.process().kill("SIGKILL");
+  await closed;
+}
 
 export const ROOT = path.resolve(fileURLToPath(import.meta.url), "..", "..", "..");
 

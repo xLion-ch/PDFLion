@@ -951,8 +951,17 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
       }),
     )
     .toBe(true);
-  await page.locator("#editorInkButton").click();
-  await expect.poll(async () => (await editors(page)).some(({ type }) => type === "stamp")).toBe(true);
+  // pdf.js makes them of the layer as it is when the tool goes on, so if the
+  // page rendered again just then, as on CI's Windows once, Pencil goes off
+  // and on again.
+  const pencil = page.locator("#editorInkButton");
+  await expect(async () => {
+    if ((await pencil.getAttribute("aria-expanded")) === "true") await pencil.click();
+    await pencil.click();
+    await expect
+      .poll(async () => (await editors(page)).some(({ type }) => type === "stamp"), { timeout: 4000 })
+      .toBe(true);
+  }).toPass({ timeout: 20_000 });
   await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "3"));
   // Pink where the stripes blur together.
   const blurred = () =>
