@@ -368,10 +368,11 @@ function loadBridge({
     focus() {
       document.activeElement = this;
     }
-    /** @param {Element} sibling */
-    before(sibling) {
+    /** @param {Element[]} nodes moved from where they are, as the DOM's before() does */
+    before(...nodes) {
       const siblings = this.siblings();
-      siblings.splice(siblings.indexOf(this), 0, sibling);
+      for (const node of nodes) if (siblings.includes(node)) siblings.splice(siblings.indexOf(node), 1);
+      siblings.splice(siblings.indexOf(this), 0, ...nodes);
     }
     /** @param {Element[]} nodes */
     after(...nodes) {
@@ -552,6 +553,8 @@ function loadBridge({
    * coming before them, rather than holding them.
    */
   const editorModeButtons = Object.assign(new Element("div"), { id: "editorModeButtons" });
+  /** pdf.js's Highlight, before which Pencil and the eraser go. */
+  const highlight = Object.assign(new Element("div"), { id: "editorHighlight" });
   /** pdf.js's Pencil, after which the eraser goes, and its button. */
   const pencil = Object.assign(new Element("div"), { id: "editorInk" });
   /** pdf.js's Text, which PDFLion's own text tool follows, and hides. */
@@ -614,6 +617,7 @@ function loadBridge({
     toolbar: /** @type {Element[]} */ ([
       sidebarButton,
       editorModeButtons,
+      highlight,
       freeText,
       pencil,
       separator,
@@ -5974,13 +5978,17 @@ describe("bridge.js select and screenshot tools", () => {
     return { editors, drag, selected: () => editors.filter((e) => e.isSelected).map((e) => e.id) };
   }
 
-  it("adds Select and Screenshot after the eraser, which work whenever pdf.js's tools do", async () => {
+  it("puts Pencil and the eraser first, and Select and Screenshot after Text, which work whenever pdf.js's tools do", async () => {
     const bridge = loadBridge();
     await bridge.load();
     const ids = bridge.toolbar.map((element) => element.id);
-    const eraser = ids.indexOf("pdflionEditorEraser");
-    assert.deepEqual(ids.slice(eraser, eraser + 3), [
+    const pencil = ids.indexOf("editorInk");
+    assert.deepEqual(ids.slice(pencil, pencil + 7), [
+      "editorInk",
       "pdflionEditorEraser",
+      "editorHighlight",
+      "editorFreeText",
+      "pdflionEditorText",
       "pdflionEditorSelect",
       "pdflionEditorScreenshot",
     ]);

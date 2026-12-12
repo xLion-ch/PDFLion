@@ -5454,14 +5454,15 @@
         ),
       ),
     );
-    pencil.after(
-      createElement(
-        "div",
-        { id: "pdflionEditorEraser", className: "toolbarButtonWithContainer" },
-        button,
-        box,
-      ),
+    const container = createElement(
+      "div",
+      { id: "pdflionEditorEraser", className: "toolbarButtonWithContainer" },
+      button,
+      box,
     );
+    pencil.after(container);
+    // Pencil and the eraser come first, before Highlight.
+    document.getElementById("editorHighlight")?.before(pencil, container);
     const cursor = createElement("div", { id: "pdflionEraserCursor", hidden: true });
     outerContainer.append(cursor);
     return { button, box, modes: { line: line.input, object: object.input }, size, cursor };
@@ -6102,8 +6103,11 @@
    * @returns {Record<AreaToolName, HTMLButtonElement> | null}
    */
   function addAreaTools(app) {
+    // After pdf.js's text tool, which PDFLion's Text follows (addTextTool()).
     const after =
-      document.getElementById("pdflionEditorEraser") ?? document.getElementById("editorInk");
+      document.getElementById("editorFreeText") ??
+      document.getElementById("pdflionEditorEraser") ??
+      document.getElementById("editorInk");
     const outerContainer = document.getElementById("outerContainer");
     if (!after || !outerContainer) return null;
     /**
