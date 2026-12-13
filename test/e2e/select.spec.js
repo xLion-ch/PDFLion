@@ -955,13 +955,34 @@ test("an image of the file stays sharp in a tool as the page zooms in", async ({
   // page rendered again just then, as on CI's Windows once, Pencil goes off
   // and on again.
   const pencil = page.locator("#editorInkButton");
-  await expect(async () => {
-    if ((await pencil.getAttribute("aria-expanded")) === "true") await pencil.click();
-    await pencil.click();
-    await expect
-      .poll(async () => (await editors(page)).some(({ type }) => type === "stamp"), { timeout: 4000 })
-      .toBe(true);
-  }).toPass({ timeout: 20_000 });
+  try {
+    await expect(async () => {
+      if ((await pencil.getAttribute("aria-expanded")) === "true") await pencil.click();
+      await pencil.click();
+      await expect
+        .poll(async () => (await editors(page)).some(({ type }) => type === "stamp"), { timeout: 4000 })
+        .toBe(true);
+    }).toPass({ timeout: 20_000 });
+  } catch (error) {
+    // Where pdf.js stopped, for the next time it fails on CI.
+    const state = await page.evaluate(() => {
+      const viewer = PDFViewerApplication.pdfViewer;
+      const view = viewer.getPageView(0);
+      return {
+        mode: viewer.annotationEditorMode,
+        visible: [...viewer._getVisiblePages().ids],
+        renderingState: view.renderingState,
+        editable: view.annotationLayer?.annotationLayer?.hasEditableAnnotations() ?? null,
+        editorLayer: !!view.annotationEditorLayer?.annotationEditorLayer,
+        editors: [...(viewer._layerProperties.annotationEditorUIManager?.getEditors(0) ?? [])].map(
+          (editor) => editor.editorType,
+        ),
+        hidden: document.visibilityState,
+        size: [innerWidth, innerHeight],
+      };
+    });
+    throw new Error(`No image editor: ${JSON.stringify(state)}`, { cause: error });
+  }
   await page.evaluate(() => (PDFViewerApplication.pdfViewer.currentScaleValue = "3"));
   // Pink where the stripes blur together.
   const blurred = () =>
