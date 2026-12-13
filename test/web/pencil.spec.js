@@ -277,12 +277,13 @@ test("a pen stroke held still at its end becomes a straight line, whose end the 
       });
     });
   const pen = { pointerType: /** @type {const} */ ("pen"), pointerId: 2 };
-  // A wobbly line, then the pen held still for over a second before the lift.
-  const wobbly = line([0.2, 0.3], [0.6, 0.3]).map(
+  // A wobbly line, left of Pencil's option box, then the pen held still for
+  // over a second before the lift.
+  const wobbly = line([0.1, 0.3], [0.35, 0.3]).map(
     ([x, y], i) => /** @type {[number, number]} */ ([x, y + (i % 2) * 0.004]),
   );
   const steps = strokeSteps(wobbly, pen);
-  steps.splice(-1, 0, { ...pen, type: "pointermove", at: [0.6, 0.3], wait: 1300 });
+  steps.splice(-1, 0, { ...pen, type: "pointermove", at: [0.35, 0.3], wait: 1300 });
   await dispatch(frame, FIRST_PAGE, steps);
   await expect.poll(async () => (await lines()).length).toBe(1);
   const [ends] = await lines();
@@ -292,7 +293,7 @@ test("a pen stroke held still at its end becomes a straight line, whose end the 
   await expect(frame.locator("#pdflionLineEnds")).toBeVisible();
 
   // The pen drags its right end down.
-  await pencilStroke(frame, line([0.6, 0.3], [0.6, 0.5]));
+  await pencilStroke(frame, line([0.35, 0.3], [0.35, 0.5]));
   await expect.poll(async () => (await lines())[0]?.[3]).toBeGreaterThan(ends[3]);
   expect((await lines())[0][1]).toBe(ends[1]);
   expect(await lines()).toHaveLength(1);

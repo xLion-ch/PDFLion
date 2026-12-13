@@ -16,7 +16,7 @@
  * Free of Electron and Node, in src/shared/, so that the web app can use it
  * too, and unit tests under plain Node.
  */
-import { MAX_FAVOURITES, parseEraser, parseFavourite } from "./tools.js";
+import { MAX_FAVOURITES, parseColours, parseEraser, parseFavourite } from "./tools.js";
 
 /** What Export Settings… suggests. */
 export const SETTINGS_FILE_NAME = "PDFLion Settings.json";
@@ -34,6 +34,7 @@ export const SETTINGS_VERSION = 1;
  * @typedef {object} ImportedSettings what a settings file holds, each part
  *   null where it has none, or a wrong one
  * @property {import("./tools.js").EraserSettings | null} eraser
+ * @property {import("./tools.js").ColourPresets | null} colours
  * @property {boolean | null} penOnly
  * @property {import("./tools.js").Favourite[]} favourites those that are
  *   right, without repeats
@@ -59,7 +60,11 @@ export function writeSettingsFile({ toolSettings, automaticUpdates }, { app, pla
     version: SETTINGS_VERSION,
     exportedAt: at.toISOString(),
     exportedBy: { app, platform },
-    toolSettings: { eraser: toolSettings.eraser, penOnly: toolSettings.penOnly },
+    toolSettings: {
+      eraser: toolSettings.eraser,
+      colours: toolSettings.colours,
+      penOnly: toolSettings.penOnly,
+    },
     favourites: toolSettings.favourites,
     ...(automaticUpdates === null ? {} : { updates: { automatic: automaticUpdates } }),
   };
@@ -94,6 +99,7 @@ export function readSettingsFile(text) {
   return {
     settings: {
       eraser: parseEraser(toolSettings.eraser),
+      colours: parseColours(toolSettings.colours),
       penOnly: typeof toolSettings.penOnly === "boolean" ? toolSettings.penOnly : null,
       favourites: favourites
         .filter((favourite) => {

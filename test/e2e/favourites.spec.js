@@ -51,6 +51,10 @@ test("tool settings reach every tab, and last until the next launch", async ({ p
     eraser: { mode: "object", size: 10 },
     select: { mode: "rectangle" },
     pageColors: "original",
+    colours: {
+      ink: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+      highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+    },
     penOnly: false,
     penOnlyChosen: false,
     favourites: [],
@@ -68,6 +72,10 @@ test("tool settings reach every tab, and last until the next launch", async ({ p
     eraser: { mode: "line", size: 20 },
     select: { mode: "freeform" },
     pageColors: "dark",
+    colours: {
+      ink: ["#000000", "#188038", "#1a73e8", "#9334e6", "#123456"],
+      highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+    },
     penOnly: true,
     favourites: [pencil, text],
   };
@@ -114,7 +122,7 @@ test("Save as Favourite keeps each drawing tool's settings, once, for every tab"
   expect(await saveText(page, "#d93025", 24)).toBe("Saved");
 
   await page.locator("#editorHighlightButton").click();
-  await page.locator('#editorHighlightColorPicker [data-color="#53FFBC"]').click();
+  await page.locator("#editorHighlightParamsToolbar .pdflionColour").nth(1).click();
   await page.locator("#editorFreeHighlightThickness").fill("16");
   await page.locator("#pdflionSaveHighlightFavourite").click();
 
@@ -485,6 +493,10 @@ test("a favourite's context menu removes it", async ({ pdflion }) => {
         eraser: { mode: "object", size: 10 },
         select: { mode: "rectangle" },
         pageColors: "original",
+        colours: {
+          ink: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+          highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+        },
         penOnly: false,
         penOnlyChosen: false,
         favourites: [text],

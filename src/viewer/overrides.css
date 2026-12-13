@@ -667,6 +667,130 @@
 }
 
 /*
+ * The colours of Pencil and Highlight (bridge.js's addColourRows()): five
+ * presets, the free colour, and Change Colours, in a row below the label.
+ * Highlight's row stands in for pdf.js's fixed swatches. Pencil's free
+ * colour is pdf.js's own input. The swatches show their colours in
+ * forced-colors mode too, since they're what's chosen.
+ */
+#highlightParamsToolbarContainer #editorHighlightColorPicker > .dropdown {
+  display: none;
+}
+
+#editorInkParamsToolbar .editorParamsToolbarContainer > .editorParamsSetter.pdflionColourSetter {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin-block-end: 4px;
+}
+
+/* With #outerContainer, over viewer.css's rules for the colour input. */
+#outerContainer .pdflionColours {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+
+  > .pdflionColour,
+  > .pdflionFreeColour {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 1px solid var(--md-sys-color-outline-variant, rgb(0 0 0 / 0.2));
+    border-radius: 50%;
+    cursor: pointer;
+    forced-color-adjust: none;
+
+    &:is(:hover, :focus-visible) {
+      outline: 2px solid var(--md-sys-color-outline, CanvasText);
+      outline-offset: 1px;
+    }
+  }
+
+  > .pdflionColour {
+    background-color: var(--swatch);
+
+    &[aria-checked="true"] {
+      outline: 2px solid var(--md-sys-color-primary, Highlight);
+      outline-offset: 2px;
+    }
+  }
+
+  /*
+   * A colour wheel, around the colour chosen once it's none of the presets.
+   */
+  > .pdflionFreeColour {
+    padding: 4px;
+    border: none;
+    background: conic-gradient(red, yellow, lime, aqua, blue, magenta, red);
+
+    &::-webkit-color-swatch-wrapper {
+      padding: 0;
+    }
+
+    &::-webkit-color-swatch {
+      border: none;
+      border-radius: 50%;
+      opacity: 0;
+    }
+
+    &.pdflionChosen {
+      outline: 2px solid var(--md-sys-color-primary, Highlight);
+      outline-offset: 2px;
+
+      &::-webkit-color-swatch {
+        opacity: 1;
+      }
+    }
+  }
+
+  > .pdflionChangeColours {
+    width: 28px;
+    height: 28px;
+    min-width: 28px;
+    flex: none;
+    margin: 0;
+
+    &::before {
+      mask-image: url(/pdflion/icons/edit.svg);
+    }
+  }
+
+  /* While a click changes a preset, the presets say so. */
+  &.pdflionChanging > .pdflionColour {
+    outline: 2px dashed var(--md-sys-color-primary, Highlight);
+    outline-offset: 2px;
+  }
+
+  > .pdflionPresetPicker {
+    position: absolute;
+    width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* The page menu's Other Colour…, which opens where the menu was. */
+#pdflionStrokeColour {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/*
  * While the eraser, the select tool or the screenshot tool is on, pdf.js is
  * in Pencil's ink mode, and shows Pencil on with its option box open: shown
  * off instead. A touch on the pages erases, selects or takes a screenshot

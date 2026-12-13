@@ -73,13 +73,14 @@ export function currentToolSettings() {
  *   with tools.js
  */
 export function updateToolSettings(changes) {
-  const { eraser, select, pageColors, penOnly, favourites } = changes;
+  const { eraser, select, pageColors, colours, penOnly, favourites } = changes;
   const changed = changeToolSettings(currentToolSettings(), changes);
-  if (eraser || select || pageColors || penOnly !== undefined) {
+  if (eraser || select || pageColors || colours || penOnly !== undefined) {
     setState("toolSettings", {
       eraser: changed.eraser,
       select: changed.select,
       pageColors: changed.pageColors,
+      colours: changed.colours,
       penOnly: changed.penOnly,
       penOnlyChosen: changed.penOnlyChosen,
     });

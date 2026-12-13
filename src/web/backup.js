@@ -81,7 +81,7 @@ const MAC_RESOURCES = "__MACOSX/";
 
 /**
  * @typedef {object} SettingsChanges what importing settings changes
- * @property {("eraser" | "penOnly")[]} replaced
+ * @property {("eraser" | "colours" | "penOnly")[]} replaced
  * @property {number} added how many favourites
  * @property {Partial<ToolSettings>} changes for updateToolSettings()
  */
@@ -238,7 +238,7 @@ async function importSettings(file, host) {
  * @returns {SettingsChanges | null} what importing them changes, or null
  *   for nothing. The web app has no automatic updates to set.
  */
-function settingsChanges({ eraser, penOnly, favourites }, current) {
+function settingsChanges({ eraser, colours, penOnly, favourites }, current) {
   /** @type {SettingsChanges["replaced"]} */
   const replaced = [];
   /** @type {Partial<ToolSettings>} */
@@ -246,6 +246,10 @@ function settingsChanges({ eraser, penOnly, favourites }, current) {
   if (eraser && JSON.stringify(eraser) !== JSON.stringify(current.eraser)) {
     replaced.push("eraser");
     changes.eraser = eraser;
+  }
+  if (colours && JSON.stringify(colours) !== JSON.stringify(current.colours)) {
+    replaced.push("colours");
+    changes.colours = colours;
   }
   if (penOnly !== null && penOnly !== current.penOnly) {
     replaced.push("penOnly");

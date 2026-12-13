@@ -1324,16 +1324,17 @@ function showAbout() {
  * @param {Partial<ToolSettings>} changes checked with tools.js
  */
 async function updateToolSettings(changes) {
-  const { eraser, select, pageColors, penOnly, favourites } = changes;
+  const { eraser, select, pageColors, colours, penOnly, favourites } = changes;
   toolSettings = changeToolSettings(toolSettings, changes);
   for (const tab of tabs.values()) {
     if (tab.kind === "document") tab.port?.postMessage({ type: "toolSettings", settings: toolSettings });
   }
-  if (eraser || select || pageColors || penOnly !== undefined) {
+  if (eraser || select || pageColors || colours || penOnly !== undefined) {
     await library.setSetting("toolSettings", {
       eraser: toolSettings.eraser,
       select: toolSettings.select,
       pageColors: toolSettings.pageColors,
+      colours: toolSettings.colours,
       penOnly: toolSettings.penOnly,
       penOnlyChosen: toolSettings.penOnlyChosen,
     });

@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 import {
   addFavourites,
   changeToolSettings,
+  colourName,
+  DEFAULT_COLOURS,
   DEFAULT_ERASER,
   DEFAULT_SELECT,
   MAX_FAVOURITES,
@@ -194,6 +196,34 @@ describe("tools parseToolSettings", () => {
     }
   });
 
+  it("takes five colours each for Pencil and Highlight, in lower case", () => {
+    const ink = ["#000000", "#ABCDEF", "#111111", "#222222", "#333333"];
+    const highlight = ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"];
+    assert.deepEqual(parseToolSettings({ colours: { ink, highlight, more: [] } }), {
+      colours: { ink: ink.map((colour) => colour.toLowerCase()), highlight },
+    });
+    for (const colours of [
+      { ink: ink.slice(1), highlight },
+      { ink: [...ink, "#444444"], highlight },
+      { ink: ["red", ...ink.slice(1)], highlight },
+      { ink: ["#12345", ...ink.slice(1)], highlight },
+      { ink },
+      ink,
+      null,
+    ]) {
+      assert.equal(parseToolSettings({ colours }), null, JSON.stringify(colours));
+    }
+  });
+
+  it("names a colour by the nearest of the menus' names", () => {
+    assert.deepEqual(
+      [...DEFAULT_COLOURS.ink, ...DEFAULT_COLOURS.highlight].map(colourName),
+      ["Black", "Green", "Blue", "Purple", "Red", "Yellow", "Green", "Blue", "Pink", "Red"],
+    );
+    assert.equal(colourName("#ff8800"), "Orange");
+    assert.equal(colourName("#777777"), "Grey");
+  });
+
   it("drops repeated favourites", () => {
     assert.deepEqual(parseToolSettings({ favourites: [text, text] }), { favourites: [text] });
   });
@@ -231,7 +261,15 @@ describe("tools readToolSettings", () => {
     const eraser = { mode: "line", size: 30 };
     assert.deepEqual(
       readToolSettings({ eraser, penOnly: true, penOnlyChosen: true }, [pencil, highlight]),
-      { eraser, select: DEFAULT_SELECT, pageColors: "original", penOnly: true, penOnlyChosen: true, favourites: [pencil, highlight] },
+      {
+        eraser,
+        select: DEFAULT_SELECT,
+        pageColors: "original",
+        colours: DEFAULT_COLOURS,
+        penOnly: true,
+        penOnlyChosen: true,
+        favourites: [pencil, highlight],
+      },
     );
   });
 
@@ -241,6 +279,7 @@ describe("tools readToolSettings", () => {
       eraser: { mode: "object", size: 10 },
       select: { mode: "rectangle" },
       pageColors: "original",
+      colours: DEFAULT_COLOURS,
       penOnly: false,
       penOnlyChosen: false,
       favourites: [],
@@ -272,6 +311,14 @@ describe("tools readToolSettings", () => {
     assert.deepEqual(readToolSettings({ select: { mode: "freeform" } }, []).select, { mode: "freeform" });
     for (const toolSettings of [{ select: { mode: "lasso" } }, {}, undefined]) {
       assert.deepEqual(readToolSettings(toolSettings, []).select, DEFAULT_SELECT);
+    }
+  });
+
+  it("reads Pencil's and Highlight's colours, and falls back to the default ones", () => {
+    const colours = { ink: [...DEFAULT_COLOURS.highlight], highlight: [...DEFAULT_COLOURS.ink] };
+    assert.deepEqual(readToolSettings({ colours }, []).colours, colours);
+    for (const wrong of [{ ink: [] }, "#000000", undefined]) {
+      assert.deepEqual(readToolSettings({ colours: wrong }, []).colours, DEFAULT_COLOURS);
     }
   });
 

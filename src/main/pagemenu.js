@@ -22,7 +22,7 @@ import { clipboard, ipcMain, Menu, nativeImage } from "electron";
 import { fromViewer } from "./ipc.js";
 import * as tabs from "./tabs.js";
 import { t } from "../shared/i18n.js";
-import { STROKE_COLOURS, STROKE_WIDTHS } from "../shared/tools.js";
+import { colourName, isHexColour, PRESET_COUNT, STROKE_WIDTHS } from "../shared/tools.js";
 
 /**
  * @typedef {object} PageMenuOptions what the page has to offer
@@ -37,7 +37,10 @@ import { STROKE_COLOURS, STROKE_WIDTHS } from "../shared/tools.js";
  *   selected, whose colour Colour changes
  * @property {boolean} shaped whether Pencil's drawings or free highlights
  *   are selected, whose width Line Width changes, and Pen Type their kind
- * @property {string} colour the name in STROKE_COLOURS of the colour every
+ * @property {string[]} colours the colours Colour offers, as `#rrggbb`:
+ *   Highlight's if only highlights are selected, else Pencil's, each of
+ *   which gives a highlight Highlight's colour in its place
+ * @property {string} colour the index in `colours` of the colour every
  *   stroke selected has, or "" for none or several
  * @property {string} width the name in STROKE_WIDTHS of the width every
  *   drawing and free highlight selected has, or ""
@@ -113,11 +116,24 @@ export function parsePageMenuOptions(value) {
   const names = /** @type {const} */ (["editors", "text", "editable", "images", "strokes", "shaped"]);
   if (names.some((name) => typeof fields[name] !== "boolean")) return null;
   const [editors, text, editable, images, strokes, shaped] = names.map((name) => fields[name] === true);
-  const colour = STROKE_COLOURS.find(([name]) => name === fields.colour)?.[0] ?? "";
+  const { colours } = fields;
+  if (!Array.isArray(colours) || colours.length !== PRESET_COUNT || !colours.every(isHexColour)) return null;
+  const colour = colours.some((_, index) => fields.colour === String(index)) ? String(fields.colour) : "";
   const width = STROKE_WIDTHS.find(([name]) => name === fields.width)?.[0] ?? "";
   const type = fields.type === "ink" || fields.type === "highlight" ? fields.type : "";
   if (fields.colour !== colour || fields.width !== width || fields.type !== type) return null;
-  return { editors, text, editable, images, strokes, shaped, colour, width, type };
+  return {
+    editors,
+    text,
+    editable,
+    images,
+    strokes,
+    shaped,
+    colours: colours.map((hex) => hex.toLowerCase()),
+    colour,
+    width,
+    type,
+  };
 }
 
 /**
@@ -152,11 +168,14 @@ function swatch(hex) {
 /**
  * @param {PageMenuOptions} options
  * @param {(choice: string) => void} resolve
+ * @param {(choice: string) => () => void} withActivation answers the choice
+ *   once the page may open a colour picker
  * @returns {Electron.MenuItemConstructorOptions[]} Colour, Line Width and
- *   Pen Type, whose choices answer `colour-`, `width-` or `type-` and the
- *   name, with a check by what the strokes selected have
+ *   Pen Type, whose choices answer `colour-` and an index of the colours or
+ *   `other`, `width-` and a name, or `type-` and a kind, with a check by
+ *   what the strokes selected have
  */
-function strokeItems({ strokes, shaped, colour, width, type }, resolve) {
+function strokeItems({ strokes, shaped, colours, colour, width, type }, resolve, withActivation) {
   /**
    * @param {string} prefix
    * @param {string} name
@@ -174,10 +193,14 @@ function strokeItems({ strokes, shaped, colour, width, type }, resolve) {
     {
       label: t("menuStrokeColour"),
       enabled: strokes,
-      submenu: STROKE_COLOURS.map(([name, pen]) => ({
-        ...choice("colour", name, `menuStrokeColour${name}`, name === colour),
-        icon: swatch(pen),
-      })),
+      submenu: [
+        ...colours.map((hex, index) => ({
+          ...choice("colour", String(index), `menuStrokeColour${colourName(hex)}`, String(index) === colour),
+          icon: swatch(hex),
+        })),
+        { type: "separator" },
+        { label: t("menuStrokeColourOther"), click: withActivation("colour-other") },
+      ],
     },
     {
       label: t("menuStrokeWidth"),
@@ -224,8 +247,9 @@ async function clipboardTypes() {
  * @param {PageMenuOptions} options
  * @returns {Promise<string | null>} `paste`, which the page then expects a
  *   paste event for, `delete`, `send-to-back`, and `colour-`, `width-` or
- *   `type-` and a name of strokeItems(), which the page carries out,
- *   `add-image`, for which the page opens a file picker, or null for
+ *   `type-` and a choice of strokeItems(), which the page carries out,
+ *   `add-image` and `colour-other`, for which the page opens a picker, with
+ *   the activation that needs, or null for
  *   anything else, or nothing chosen
  */
 async function showPageMenu(webContents, win, options) {
@@ -236,6 +260,15 @@ async function showPageMenu(webContents, win, options) {
     const onTab = (run) => () => {
       if (!webContents.isDestroyed()) run(webContents);
     };
+    // A click on a native menu gives the page no activation, without which
+    // it can't open a picker. Running nothing as a user gesture gives it
+    // some, as runCommand() does.
+    /** @param {string} choice */
+    const withActivation = (choice) =>
+      onTab(async (contents) => {
+        await contents.executeJavaScript("void 0", true).catch(() => {});
+        resolve(choice);
+      });
     Menu.buildFromTemplate([
       { label: t("menuCut"), enabled: editors, click: onTab((contents) => contents.cut()) },
       {
@@ -259,7 +292,7 @@ async function showPageMenu(webContents, win, options) {
         click: () => resolve("delete"),
       },
       { type: "separator" },
-      ...strokeItems(options, resolve),
+      ...strokeItems(options, resolve, withActivation),
       { type: "separator" },
       {
         label: t("menuSendToBack"),
@@ -270,13 +303,7 @@ async function showPageMenu(webContents, win, options) {
       {
         label: t("menuAddImage"),
         enabled: editable,
-        // A click on a native menu gives the page no activation, without
-        // which it can't open a file picker. Running nothing as a user
-        // gesture gives it some, as runCommand() does.
-        click: onTab(async (contents) => {
-          await contents.executeJavaScript("void 0", true).catch(() => {});
-          resolve("add-image");
-        }),
+        click: withActivation("add-image"),
       },
     ]).popup({
       window: win,

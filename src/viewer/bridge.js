@@ -233,7 +233,7 @@
   const SELECTABLE = new Set(["ink", "highlight", "freetext", "stamp"]);
 
   /**
-   * The colours the page menu gives selected strokes: a name, Pencil's shade
+   * The names the menus give colours (colourName()): a name, Pencil's shade
    * and Highlight's, as `STROKE_COLOURS` in src/shared/tools.js has them.
    * @type {ReadonlyArray<readonly [string, string, string]>}
    */
@@ -262,6 +262,21 @@
     ["Thick", 8, 20],
     ["ExtraThick", 14, 24],
   ];
+
+  /**
+   * The colours Pencil and Highlight offer until the user changes them, as
+   * `DEFAULT_COLOURS` in src/shared/tools.js has them: Highlight's are
+   * pdf.js's own, and Pencil's go with them, one for one, which Pen Type
+   * follows.
+   * @type {ColourPresets}
+   */
+  const DEFAULT_COLOURS = {
+    ink: ["#000000", "#188038", "#1a73e8", "#9334e6", "#d93025"],
+    highlight: ["#ffff98", "#53ffbc", "#80ebff", "#ffcbe6", "#ff4f5f"],
+  };
+
+  /** pdf.js's own colours for new drawings and highlights, before any is chosen. */
+  const PDFJS_COLOURS = { ink: "#000000", highlight: "#ffff98" };
 
   /**
    * `AnnotationEditorParamsType`'s INK_COLOR, INK_THICKNESS,
@@ -524,9 +539,6 @@
 
   /** The step of pdf.js's medium view, from which all favourites are in the ★ menu. */
   const MEDIUM_STEP = 2;
-
-  /** The swatch Highlight's colour picker shows as chosen (src/display/editor/color_picker.js). */
-  const HIGHLIGHT_SWATCH = '#editorHighlightColorPicker [role="option"][aria-selected="true"]';
 
   /** Save as Favourite's label, and for how long it says what a click did instead, in ms. */
   const SAVE_FAVOURITE = t("saveAsFavourite");
@@ -798,6 +810,42 @@
   let selectSettings = { mode: "rectangle" };
 
   /**
+   * @typedef {object} ColourPresets the colours Pencil and Highlight offer,
+   *   as main keeps them for every tab, each `#rrggbb` in lower case
+   * @property {string[]} ink
+   * @property {string[]} highlight
+   */
+
+  /** @type {ColourPresets} */
+  let colourPresets = { ink: [...DEFAULT_COLOURS.ink], highlight: [...DEFAULT_COLOURS.highlight] };
+
+  /**
+   * Highlight's colour now: for new highlights, or the selected one's, as
+   * pdf.js last said (`annotationeditorparamschanged`). Pencil's is in
+   * pdf.js's own colour input.
+   */
+  let highlightColour = PDFJS_COLOURS.highlight;
+
+  /**
+   * @typedef {object} ColourRow the colours in Pencil's or Highlight's
+   *   option box (addColourRows())
+   * @property {HTMLElement} row
+   * @property {HTMLButtonElement[]} swatches the presets
+   * @property {HTMLInputElement} free the free colour's input
+   * @property {HTMLButtonElement} edit Change Colours
+   * @property {HTMLInputElement} picker what changes a preset
+   */
+
+  /** @type {{ ink: ColourRow, highlight: ColourRow } | null} */
+  let colourRows = null;
+
+  /** Whether main has sent the colours yet. */
+  let coloursShown = false;
+
+  /** Whether new drawings and highlights have taken the first presets yet. */
+  let presetsApplied = false;
+
+  /**
    * @type {{ box: HTMLElement, modes: Record<SelectSettings["mode"], HTMLInputElement> } | null}
    *   the select tool's option box, and its modes
    */
@@ -887,8 +935,11 @@
    *   selected, for Colour
    * @property {boolean} shaped whether Pencil's drawings or free highlights
    *   are selected, for Line Width and Pen Type
-   * @property {string} colour the name in STROKE_COLOURS of the colour all
-   *   those have, or ""
+   * @property {string[]} colours the colours Colour offers: Highlight's if
+   *   only highlights are selected, else Pencil's, each of which gives a
+   *   highlight Highlight's colour in its place
+   * @property {string} colour the index in `colours` of the colour all those
+   *   have, each in its kind's, or ""
    * @property {string} width the name in STROKE_WIDTHS of the width all
    *   drawings and free highlights selected have, or ""
    * @property {"ink" | "highlight" | ""} type what they all are, or ""
@@ -1566,6 +1617,7 @@
     overviewButton = addOverviewButton(app);
     pageButtons = [addInsertButton(app), ...addOverviewTools(app)].filter((button) => !!button);
     eraserTool = addEraserTool(app);
+    colourRows = addColourRows(app);
     areaButtons = addAreaTools(app);
     const textButton = addTextTool(app);
     if (areaButtons && textButton) areaButtons.text = textButton;
@@ -1614,6 +1666,7 @@
       followToolsMenu(app);
       followZoomMenu(app);
       followEditorChanges(app);
+      followColours(app);
       followFileImages(app);
       followPencilStrokes(app);
       followLines(app);
@@ -5463,9 +5516,14 @@
       button,
       box,
     );
-    pencil.after(container);
-    // Pencil and the eraser come first, before Highlight.
-    document.getElementById("editorHighlight")?.before(pencil, container);
+    // Pencil comes first, then Highlight, then the eraser.
+    const highlight = document.getElementById("editorHighlight");
+    if (highlight) {
+      highlight.before(pencil);
+      highlight.after(container);
+    } else {
+      pencil.after(container);
+    }
     const cursor = createElement("div", { id: "pdflionEraserCursor", hidden: true });
     outerContainer.append(cursor);
     return { button, box, modes: { line: line.input, object: object.input }, size, cursor };
@@ -5605,13 +5663,15 @@
    */
   function followToolSettings(app) {
     /**
-     * @param {{ eraser: EraserSettings, select?: SelectSettings, pageColors?: PageColors, penOnly: boolean,
+     * @param {{ eraser: EraserSettings, select?: SelectSettings, pageColors?: PageColors,
+     *   colours?: ColourPresets, penOnly: boolean,
      *   penOnlyChosen: boolean, favourites: Favourite[] }} settings
      */
     const show = (settings) => {
       showEraser(settings.eraser);
       showSelect(settings.select);
       showPageColors(settings.pageColors);
+      showColours(settings.colours);
       showPenOnly(settings);
       favourites = settings.favourites;
       showFavourites(app);
@@ -6204,6 +6264,264 @@
     selectSettings = settings;
     logAction("Select by", settings.mode);
     window.pdflion.setToolSettings({ select: settings });
+  }
+
+  /**
+   * Adds the colours to Pencil's and Highlight's option boxes: the five
+   * presets of each, the free colour, and Change Colours. Pencil's free
+   * colour is pdf.js's own input, which takes an opacity too where the
+   * browser's colour input does. Highlight's is the bridge's, in place of
+   * pdf.js's five fixed swatches, which overrides.css hides.
+   *
+   * A click on a preset chooses it, for new strokes and the selected ones,
+   * as pdf.js's own inputs do. With Change Colours on, or on a right click,
+   * it opens a colour picker for the preset instead, whose colour replaces
+   * it, in every tab, and is chosen.
+   *
+   * @param {any} app
+   * @returns {{ ink: ColourRow, highlight: ColourRow } | null}
+   */
+  function addColourRows(app) {
+    const inkInput = /** @type {HTMLInputElement | null} */ (document.getElementById("editorInkColor"));
+    const inkSetter = typeof inkInput?.closest === "function" ? inkInput.closest(".editorParamsSetter") : null;
+    const highlightPicker = document.getElementById("editorHighlightColorPicker");
+    if (!inkInput || !inkSetter || !highlightPicker) return null;
+    const highlightInput = createElement("input", {
+      type: "color",
+      id: "pdflionHighlightColor",
+      className: "editorParamsColor",
+      value: highlightColour,
+    });
+    highlightInput.addEventListener("input", () => useColour(app, "highlight", highlightInput.value));
+    const rows = { ink: colourRow(app, "ink", inkInput), highlight: colourRow(app, "highlight", highlightInput) };
+    inkSetter.classList.add("pdflionColourSetter");
+    inkSetter.append(rows.ink.row);
+    highlightPicker.append(rows.highlight.row);
+    inkInput.addEventListener("input", () => showChosenColours());
+    return rows;
+  }
+
+  /**
+   * Follows the colours pdf.js says strokes have: the selected one's, and
+   * new ones' once none is. Another tool ends Change Colours.
+   *
+   * @param {any} app
+   */
+  function followColours(app) {
+    app.eventBus.on("annotationeditorparamschanged", (/** @type {{ details?: [number, unknown][] }} */ { details }) => {
+      for (const [type, value] of details ?? []) {
+        if (type === HIGHLIGHT_COLOR && typeof value === "string") highlightColour = value.toLowerCase();
+      }
+      showChosenColours();
+    });
+    // A colour chosen: for new highlights, or the selected one.
+    app.eventBus.on("switchannotationeditorparams", (/** @type {{ type: number, value: unknown }} */ { type, value }) => {
+      if (type === HIGHLIGHT_COLOR && typeof value === "string") highlightColour = value.toLowerCase();
+    });
+    app.eventBus.on("annotationeditormodechanged", (/** @type {{ mode: number }} */ { mode }) => {
+      showChangingColours("ink", false);
+      showChangingColours("highlight", false);
+      if (mode === EDITOR_INK || mode === EDITOR_HIGHLIGHT) applyFirstPresets(app);
+    });
+  }
+
+  /**
+   * @param {any} app
+   * @param {"ink" | "highlight"} kind
+   * @param {HTMLInputElement} free the free colour's input
+   * @returns {ColourRow}
+   */
+  function colourRow(app, kind, free) {
+    free.title = t("otherColour");
+    free.classList.add("pdflionFreeColour");
+    const name = kind === "ink" ? "Ink" : "Highlight";
+    const edit = makeButton(`pdflion${name}ChangeColours`, "toolbarButton pdflionChangeColours", t("changeColours"));
+    edit.setAttribute("aria-pressed", "false");
+    edit.addEventListener("click", () =>
+      showChangingColours(kind, edit.getAttribute("aria-pressed") !== "true"),
+    );
+    // Opens where the preset is, over it, unseen.
+    const picker = createElement("input", { type: "color", className: "pdflionPresetPicker", tabIndex: -1 });
+    picker.setAttribute("aria-hidden", "true");
+    const swatches = colourPresets[kind].map((_, index) => {
+      const swatch = createElement("button", { type: "button", className: "pdflionColour" });
+      swatch.setAttribute("role", "radio");
+      swatch.addEventListener("click", () => {
+        if (edit.getAttribute("aria-pressed") === "true") changePreset(kind, index);
+        else useColour(app, kind, colourPresets[kind][index]);
+      });
+      swatch.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        // A long press has no activation, which a picker needs.
+        if (navigator.userActivation?.isActive ?? true) changePreset(kind, index);
+        else showChangingColours(kind, true);
+      });
+      return swatch;
+    });
+    /** @type {number | null} the preset the picker changes */
+    let changing = null;
+    picker.addEventListener("input", () => {
+      if (changing === null) return;
+      swatches[changing].style.setProperty("--swatch", picker.value);
+      useColour(app, kind, picker.value);
+    });
+    picker.addEventListener("change", () => {
+      if (changing === null) return;
+      const presets = { ...colourPresets, [kind]: [...colourPresets[kind]] };
+      presets[kind][changing] = picker.value.toLowerCase();
+      changing = null;
+      showChangingColours(kind, false);
+      storeColours(presets);
+      useColour(app, kind, picker.value);
+    });
+    /**
+     * @param {"ink" | "highlight"} which
+     * @param {number} index
+     */
+    const changePreset = (which, index) => {
+      const swatch = swatches[index];
+      Object.assign(picker.style, { left: `${swatch.offsetLeft}px`, top: `${swatch.offsetTop}px` });
+      picker.value = colourPresets[which][index];
+      changing = index;
+      openPicker(picker);
+    };
+    const row = createElement(
+      "div",
+      { className: "pdflionColours", role: "radiogroup", ariaLabel: plainLabel(t("menuStrokeColour")) },
+      ...swatches,
+      free,
+      edit,
+      picker,
+    );
+    return { row, swatches, free, edit, picker };
+  }
+
+  /**
+   * Opens a colour input's picker, which needs the user's activation.
+   *
+   * @param {HTMLInputElement} input
+   */
+  function openPicker(input) {
+    try {
+      input.showPicker();
+    } catch {
+      input.click();
+    }
+  }
+
+  /**
+   * Gives new strokes of a kind, and the selected ones, a colour, as pdf.js's
+   * own inputs do, and shows it in the option box.
+   *
+   * @param {any} app
+   * @param {"ink" | "highlight"} kind
+   * @param {string} hex `#rrggbb`
+   */
+  function useColour(app, kind, hex) {
+    const colour = hex.toLowerCase();
+    const type = kind === "ink" ? INK_COLOR : HIGHLIGHT_COLOR;
+    if (kind === "highlight") highlightColour = colour;
+    const index = colourPresets[kind].indexOf(colour);
+    logAction("Colour", `${kind} ${index < 0 ? "other" : `preset ${index + 1}`}`);
+    app.eventBus.dispatch("switchannotationeditorparams", { source: null, type, value: colour });
+    // pdf.js updates its option boxes only for a selected stroke's colour.
+    app.eventBus.dispatch("annotationeditorparamschanged", { source: null, details: [[type, colour]] });
+    showChosenColours();
+    updateFavouritesPressed(app);
+  }
+
+  /**
+   * @param {"ink" | "highlight"} kind
+   * @returns {string | null} the colour new strokes of that kind take, or
+   *   the selected one has
+   */
+  function currentColour(kind) {
+    if (kind === "highlight") return highlightColour;
+    const input = /** @type {HTMLInputElement | null} */ (document.getElementById("editorInkColor"));
+    return input ? (inkColor(input.value, null)?.color ?? null) : null;
+  }
+
+  /** Shows the presets, and which colour is chosen: a preset, or the free colour. */
+  function showChosenColours() {
+    if (!colourRows) return;
+    for (const kind of /** @type {const} */ (["ink", "highlight"])) {
+      const { swatches, free } = colourRows[kind];
+      const current = currentColour(kind);
+      const chosen = current ? colourPresets[kind].indexOf(current) : -1;
+      swatches.forEach((swatch, index) => {
+        const colour = colourPresets[kind][index];
+        const label = plainLabel(t(`menuStrokeColour${colourName(colour)}`));
+        swatch.style.setProperty("--swatch", colour);
+        swatch.title = label;
+        swatch.setAttribute("aria-label", label);
+        swatch.setAttribute("aria-checked", String(index === chosen));
+      });
+      free.classList.toggle("pdflionChosen", !!current && chosen < 0);
+      if (kind === "highlight" && current) free.value = current;
+    }
+  }
+
+  /**
+   * @param {"ink" | "highlight"} kind
+   * @param {boolean} on whether a click on a preset changes it
+   */
+  function showChangingColours(kind, on) {
+    const row = colourRows?.[kind];
+    if (!row) return;
+    row.edit.setAttribute("aria-pressed", String(on));
+    row.edit.classList.toggle("toggled", on);
+    row.edit.title = on ? t("changeColoursHint") : t("changeColours");
+    row.row.classList.toggle("pdflionChanging", on);
+  }
+
+  /**
+   * Shows the colours main keeps for every tab.
+   *
+   * @param {ColourPresets | undefined} colours
+   */
+  function showColours(colours) {
+    const valid = (/** @type {unknown} */ list) =>
+      Array.isArray(list) && list.length === DEFAULT_COLOURS.ink.length && list.every((hex) => /^#[0-9a-f]{6}$/i.test(hex));
+    if (!colours || !valid(colours.ink) || !valid(colours.highlight)) return;
+    colourPresets = {
+      ink: colours.ink.map((hex) => hex.toLowerCase()),
+      highlight: colours.highlight.map((hex) => hex.toLowerCase()),
+    };
+    coloursShown = true;
+    showChosenColours();
+  }
+
+  /**
+   * New drawings and highlights take the first preset of their kind, once
+   * per tab, unless a colour was chosen before, as Pencil or Highlight
+   * first goes on: pdf.js sets up their defaults only with the first page's
+   * editing layer.
+   *
+   * @param {any} app
+   */
+  function applyFirstPresets(app) {
+    const ui = uiManager(app);
+    if (presetsApplied || !coloursShown || !ui) return;
+    presetsApplied = true;
+    if (ui.hasSelection) return;
+    for (const kind of /** @type {const} */ (["ink", "highlight"])) {
+      const [first] = colourPresets[kind];
+      if (currentColour(kind) === PDFJS_COLOURS[kind] && first !== PDFJS_COLOURS[kind]) {
+        useColour(app, kind, first);
+      }
+    }
+  }
+
+  /**
+   * Has main keep Pencil's and Highlight's colours, which it sends every tab.
+   *
+   * @param {ColourPresets} colours
+   */
+  function storeColours(colours) {
+    colourPresets = colours;
+    showChosenColours();
+    logAction("Colours", "changed");
+    window.pdflion.setToolSettings({ colours });
   }
 
   /**
@@ -8442,7 +8760,7 @@
 
   /**
    * @param {any[]} editors Pencil's drawings and highlights
-   * @returns {Pick<PageMenuOptions, "strokes" | "shaped" | "colour" | "width" | "type">}
+   * @returns {Pick<PageMenuOptions, "strokes" | "shaped" | "colours" | "colour" | "width" | "type">}
    *   what the page menu offers them, and what they all have
    */
   function strokeState(editors) {
@@ -8450,10 +8768,13 @@
     /** @param {string[]} values @returns {string} the one value, or "" */
     const one = (values) => (new Set(values).size === 1 ? values[0] : "");
     const type = one(shaped.map((editor) => editor.editorType));
+    const highlights = editors.length > 0 && editors.every((editor) => editor.editorType === "highlight");
+    const colour = one(editors.map(strokePreset));
     return {
       strokes: editors.length > 0,
       shaped: shaped.length > 0,
-      colour: one(editors.map(strokeColourName)),
+      colours: [...colourPresets[highlights ? "highlight" : "ink"]],
+      colour: colour === "-1" ? "" : colour,
       width: one(shaped.map(strokeWidthName)),
       type: type === "ink" || type === "highlight" ? type : "",
     };
@@ -8461,13 +8782,35 @@
 
   /**
    * @param {any} editor
-   * @returns {string} the name in STROKE_COLOURS of its colour, in its
-   *   kind's shade, or ""
+   * @returns {string} the index of its colour among its kind's presets, or
+   *   "-1"
    */
-  function strokeColourName(editor) {
+  function strokePreset(editor) {
     const hex = String(editor.color ?? "").toLowerCase();
-    const shade = editor.editorType === "ink" ? 1 : 2;
-    return STROKE_COLOURS.find((colour) => colour[shade] === hex)?.[0] ?? "";
+    return String(colourPresets[editor.editorType === "ink" ? "ink" : "highlight"].indexOf(hex));
+  }
+
+  /**
+   * @param {string} hex `#rrggbb`
+   * @returns {string} the name in STROKE_COLOURS of the colour nearest it,
+   *   in either shade, which the menus label it with, as colourName() in
+   *   src/shared/tools.js gives it
+   */
+  function colourName(hex) {
+    const parts = (/** @type {string} */ colour) =>
+      [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
+    const [r, g, b] = parts(hex);
+    let nearest = STROKE_COLOURS[0][0];
+    let least = Infinity;
+    for (const [name, ...shades] of STROKE_COLOURS) {
+      for (const shade of shades) {
+        const [r2, g2, b2] = parts(shade);
+        // Weighted as the eye sees differences, roughly.
+        const distance = 2 * (r - r2) ** 2 + 4 * (g - g2) ** 2 + 3 * (b - b2) ** 2;
+        if (distance < least) [nearest, least] = [name, distance];
+      }
+    }
+    return nearest;
   }
 
   /**
@@ -8485,45 +8828,58 @@
 
   /**
    * Gives the strokes selected a colour, a width or a kind from the page
-   * menu, as one step to undo. A colour goes in each kind's shade. Pencil's
+   * menu, as one step to undo. A preset goes in each kind's own, and a free
+   * colour as it is. Pencil's
    * drawings and new highlights change in place, through pdf.js's own
    * updateParams(). A drawing made a highlight, or a highlight a drawing,
    * is built anew through the layer's deserialize(), as the eraser builds
-   * pieces, keeping its colour and width by name where they have one: a
+   * pieces, keeping its preset and width by name where they have one: a
    * highlight for each of a drawing's strokes. So is a highlight of the
    * file given a width, which pdf.js wouldn't save (#hasElementChanged() in
    * src/display/editor/highlight.js compares only its colour).
    *
    * @param {any} app
-   * @param {{ colour?: string, width?: string, type?: string }} change
+   * @param {StrokeChange} change
+   * @param {any[]} [editors] the strokes, if not those selected now
    */
-  function changeStrokes(app, change) {
-    const editors = selectedStrokes(app);
+  function changeStrokes(app, change, editors = selectedStrokes(app)) {
     strokesDone = strokesDone
       .then(() => restyleStrokes(app, editors, change))
       .catch((error) => console.error("Couldn't change the strokes:", error));
   }
 
   /**
+   * @typedef {object} StrokeChange what the page menu changes of strokes
+   * @property {string} [colour] the index of a preset, of each kind's own
+   * @property {string} [hex] a free colour, `#rrggbb`
+   * @property {string} [width] a name in STROKE_WIDTHS
+   * @property {string} [type] `ink` or `highlight`
+   */
+
+  /**
    * @param {any} app
    * @param {any[]} editors
-   * @param {{ colour?: string, width?: string, type?: string }} change
+   * @param {StrokeChange} change
    */
-  async function restyleStrokes(app, editors, { colour, width, type }) {
+  async function restyleStrokes(app, editors, { colour, hex, width, type }) {
     const ui = uiManager(app);
-    const shades = STROKE_COLOURS.find(([name]) => name === colour);
+    const preset = /^[0-9]$/.test(colour ?? "") ? Number(colour) : -1;
+    const free = /^#[0-9a-f]{6}$/i.test(hex ?? "") ? String(hex).toLowerCase() : null;
+    /** @param {boolean} ink @returns {string | undefined} */
+    const colourOf = (ink) => free ?? colourPresets[ink ? "ink" : "highlight"][preset];
+    const recolour = !!free || (preset >= 0 && preset < colourPresets.ink.length);
     const widths = STROKE_WIDTHS.find(([name]) => name === width);
     const kind = type === "ink" || type === "highlight" ? type : null;
-    if (!ui || !editors.length || !(shades || widths || kind)) return;
-    logAction("Strokes", `${colour ? "colour" : width ? "width" : "type"} of ${editors.length}`);
+    if (!ui || !editors.length || !(recolour || widths || kind)) return;
+    logAction("Strokes", `${recolour ? "colour" : width ? "width" : "type"} of ${editors.length}`);
     /** @type {[any, number, unknown][]} each editor changed in place, pdf.js's parameter and its value */
     const updates = [];
     /** @type {[any, object[]][]} each editor built anew, and what deserialize() builds it from */
     const rebuilds = [];
     for (const editor of editors) {
       const ink = editor.editorType === "ink";
-      if (shades) {
-        updates.push([editor, ink ? INK_COLOR : HIGHLIGHT_COLOR, ink ? shades[1] : shades[2]]);
+      if (recolour) {
+        updates.push([editor, ink ? INK_COLOR : HIGHLIGHT_COLOR, colourOf(ink)]);
       } else if (!isShaped(editor)) {
         continue;
       } else if (widths && ink) {
@@ -8666,15 +9022,54 @@
   /**
    * @param {number[]} rgb a colour, from 0 to 255
    * @param {1 | 2} shade Pencil's, or Highlight's
-   * @returns {number[]} the colour in that shade, if it's one of
-   *   STROKE_COLOURS in either, or else as it is
+   * @returns {number[]} the preset of that kind in the place the colour has
+   *   among the other kind's, or else the colour as it is
    */
   function otherShade(rgb, shade) {
     const hex = `#${[...rgb].map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
-    const colour = STROKE_COLOURS.find(([, pen, marker]) => pen === hex || marker === hex);
-    if (!colour) return [...rgb];
-    return [1, 3, 5].map((at) => parseInt(colour[shade].slice(at, at + 2), 16));
+    const [from, to] = shade === 1 ? (["highlight", "ink"]) : (["ink", "highlight"]);
+    const index = colourPresets[/** @type {"ink" | "highlight"} */ (from)].indexOf(hex);
+    if (index < 0) return [...rgb];
+    const colour = colourPresets[/** @type {"ink" | "highlight"} */ (to)][index];
+    return [1, 3, 5].map((at) => parseInt(colour.slice(at, at + 2), 16));
   }
+
+  /**
+   * Opens a colour picker for the strokes selected, whose colour they all
+   * take, as one step to undo. A picker needs the user's activation, which
+   * the menu's tap gives, or main for its native menu.
+   *
+   * @param {any} app
+   * @param {{ clientX: number, clientY: number }} at where the menu opened
+   */
+  function pickStrokeColour(app, at) {
+    const editors = selectedStrokes(app);
+    const outerContainer = document.getElementById("outerContainer");
+    if (!editors.length || !outerContainer) return;
+    strokePicking?.abort();
+    document.getElementById("pdflionStrokeColour")?.remove();
+    const input = createElement("input", { type: "color", id: "pdflionStrokeColour", tabIndex: -1 });
+    input.setAttribute("aria-hidden", "true");
+    Object.assign(input.style, { left: `${at.clientX}px`, top: `${at.clientY}px` });
+    const colour = String(editors[0].color ?? "").toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(colour)) input.value = colour;
+    outerContainer.append(input);
+    const picking = new AbortController();
+    strokePicking = picking;
+    input.addEventListener(
+      "change",
+      () => {
+        picking.abort();
+        input.remove();
+        changeStrokes(app, { hex: input.value }, editors);
+      },
+      { signal: picking.signal },
+    );
+    openPicker(input);
+  }
+
+  /** @type {AbortController | null} what ends the colour picker of pickStrokeColour() */
+  let strokePicking = null;
 
   /**
    * @param {any} app
@@ -8745,7 +9140,8 @@
     if (chosen === "delete") uiManager(app)?.delete();
     if (chosen === "add-image") pickImage(app, place);
     if (chosen === "send-to-back") void sendImagesToBack(app);
-    const stroke = /^(colour|width|type)-(\w+)$/.exec(chosen ?? "");
+    if (chosen === "colour-other") pickStrokeColour(app, place);
+    const stroke = /^(colour|width|type)-(\w+)$/.exec(chosen === "colour-other" ? "" : (chosen ?? ""));
     if (stroke) changeStrokes(app, /** @type {any} */ ({ [stroke[1]]: stroke[2] }));
     const forget = () => {
       if (pastePlace === place) pastePlace = null;
@@ -8776,7 +9172,7 @@
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuDelete", t("delete"), editors, () => uiManager(app)?.delete()),
       createElement("div", { className: "horizontalToolbarSeparator" }),
-      ...ownStrokeItems(app, options),
+      ...ownStrokeItems(app, place, options),
       createElement("div", { className: "horizontalToolbarSeparator" }),
       item("pdflionPageMenuSendToBack", t("sendToBack"), images, () => void sendImagesToBack(app)),
       createElement("div", { className: "horizontalToolbarSeparator" }),
@@ -8791,19 +9187,21 @@
    * the strokes selected have.
    *
    * @param {any} app
+   * @param {Place} place where the menu opened
    * @param {PageMenuOptions} options
    * @returns {HTMLElement[]}
    */
-  function ownStrokeItems(app, { strokes, shaped, colour, width, type }) {
+  function ownStrokeItems(app, place, { strokes, shaped, colours, colour, width, type }) {
     /**
      * @param {string} name the group's, for its ids
      * @param {string} text the native menu's label
      * @param {boolean} enabled
      * @param {[string, string, boolean, string?][]} choices each one's name,
      *   label, whether it's checked, and its swatch, if any
+     * @param {HTMLElement[]} [more] items after the choices
      * @returns {HTMLElement[]} the group's item and its choices
      */
-    const group = (name, text, enabled, choices) => {
+    const group = (name, text, enabled, choices, more = []) => {
       const opener = ownMenuItem(`pdflionPageMenu-${name}`, plainLabel(t(text)), enabled, () => {}, false);
       opener.classList.add("pdflionPageMenuGroup");
       const list = createElement(
@@ -8822,6 +9220,7 @@
           }
           return button;
         }),
+        ...more,
       );
       opener.setAttribute("aria-expanded", "false");
       opener.setAttribute("aria-controls", list.id);
@@ -8837,7 +9236,17 @@
         "colour",
         "menuStrokeColour",
         strokes,
-        STROKE_COLOURS.map(([name, pen]) => [name, `menuStrokeColour${name}`, name === colour, pen]),
+        colours.map((hex, index) => [
+          String(index),
+          `menuStrokeColour${colourName(hex)}`,
+          String(index) === colour,
+          hex,
+        ]),
+        [
+          ownMenuItem("pdflionPageMenu-colour-other", plainLabel(t("menuStrokeColourOther")), strokes, () =>
+            pickStrokeColour(app, place),
+          ),
+        ],
       ),
       ...group(
         "width",
@@ -10402,23 +10811,20 @@
   /**
    * Reads a tool's settings from its option box, where pdf.js shows those it
    * draws with, or the selected drawing's (`annotationeditorparamschanged`
-   * in web/annotation_editor_params.js). Highlight's colour is the swatch its
-   * colour picker shows as chosen.
+   * in web/annotation_editor_params.js). Highlight's colour is the one
+   * pdf.js last said it has (highlightColour).
    *
    * @param {Favourite["tool"]} tool
-   * @returns {Favourite | null} null if the box shows no colour, as for a
-   *   selected highlight whose colour none of the swatches has
+   * @returns {Favourite | null} null if the box shows no colour
    */
   function readFavourite(tool) {
     if (tool === "eraser") return { tool, ...eraser };
     const input = (/** @type {string} */ id) =>
       /** @type {HTMLInputElement} */ (document.getElementById(id));
     if (tool === "highlight") {
-      const color = document.querySelector(HIGHLIGHT_SWATCH)?.getAttribute("data-color");
-      if (!color) return null;
       return {
         tool,
-        color: color.toLowerCase(),
+        color: highlightColour,
         thickness: input("editorFreeHighlightThickness").valueAsNumber,
       };
     }

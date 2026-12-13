@@ -268,7 +268,12 @@ export function missingRecent(name) {
  * The settings an import replaces, as its prompt names them.
  * @type {Record<string, string>}
  */
-const SETTINGS = { eraser: "settingEraser", penOnly: "settingPen", automaticUpdates: "settingUpdates" };
+const SETTINGS = {
+  eraser: "settingEraser",
+  colours: "settingColours",
+  penOnly: "settingPen",
+  automaticUpdates: "settingUpdates",
+};
 
 /**
  * The prompt before settings are imported, with Import and Cancel.
@@ -276,7 +281,7 @@ const SETTINGS = { eraser: "settingEraser", penOnly: "settingPen", automaticUpda
  * @param {string} name the file's
  * @param {object} changes
  * @param {string[]} changes.replaced the settings the file has, of `eraser`,
- *   `penOnly` and `automaticUpdates`
+ *   `colours`, `penOnly` and `automaticUpdates`
  * @param {number} changes.added how many of its favourites are new
  * @returns {Text}
  */
