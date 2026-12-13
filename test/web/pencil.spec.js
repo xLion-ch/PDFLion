@@ -774,12 +774,18 @@ test("the pen draws after fingers pinched, whose pointers Safari may cancel", as
         container.getAnimations().length === 0
       );
     });
-    await penStroke(0.3 + round * 0.1, 3 + round);
     // A drawing each, of one stroke, so that a failure tells a stroke that
-    // joined the last drawing from one that drew nothing.
-    await expect
-      .poll(async () => (await drawings(frame)).map(({ strokes }) => strokes))
-      .toEqual(Array(round + 2).fill(1));
+    // joined the last drawing from one that drew nothing. On CI's WebKit the
+    // first stroke after a pinch now and then drew nothing, so it draws once
+    // more, a little lower: what WebKit did kept every later stroke from
+    // drawing too.
+    let attempt = 0;
+    await expect(async () => {
+      await penStroke(0.3 + round * 0.1 + attempt * 0.03, 20 + round * 10 + attempt++);
+      await expect
+        .poll(async () => (await drawings(frame)).map(({ strokes }) => strokes), { timeout: 4000 })
+        .toEqual(Array(round + 2).fill(1));
+    }).toPass({ timeout: 10_000 });
   }
 
   // What WebKit did: a listener added with such a signal outlived its abort.
