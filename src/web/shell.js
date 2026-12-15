@@ -88,7 +88,7 @@ const showTouchIcon = () =>
 darkAppearance.addEventListener("change", showTouchIcon);
 showTouchIcon();
 
-// A Home Screen app on iPadOS, which web.css gives a title bar.
+// A Home Screen app on iPadOS, whose tabs web.css starts right of the window's controls.
 document.documentElement.classList.toggle(
   "homeScreenApp",
   /** @type {{ standalone?: boolean }} */ (navigator).standalone === true,

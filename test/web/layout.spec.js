@@ -52,13 +52,13 @@ test("a Home Screen app on iPadOS leaves room for the window's controls", async 
   expect(await top()).toBe(0);
   expect(await left()).toBe(4);
 
-  // iPadOS 26 draws the window's controls and its blur there.
+  // iPadOS 26 draws the window's controls there, and the strip stays at the top.
   await page.addInitScript(() => {
     Object.defineProperty(Navigator.prototype, "standalone", { get: () => true });
   });
   await page.reload();
   await homeFrame(page);
-  expect(await top()).toBe(8);
+  expect(await top()).toBe(0);
   expect(await left()).toBe(72);
   const colour = (selector) =>
     page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
