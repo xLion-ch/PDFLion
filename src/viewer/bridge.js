@@ -6611,15 +6611,16 @@
 
   /**
    * Follows what the text tool needs: a click on a page opens a text box,
-   * a press elsewhere closes the open one, which saves it, and zooming,
-   * turning and rendering place it again.
+   * a drag of a saved one opens and moves it, a press elsewhere closes the
+   * open one, which saves it, and zooming, turning and rendering place it
+   * again.
    *
    * @param {any} app
    */
   function followTextBoxes(app) {
     const container = document.getElementById("viewerContainer");
     if (!container) return;
-    /** @type {{ pointerId: number, x: number, y: number, place: Place } | null} */
+    /** @type {{ down: PointerEvent, place: Place } | null} */
     let tap = null;
     // Before pdf.js's and the select tool's, as the area tools' presses.
     window.addEventListener(
@@ -6642,10 +6643,28 @@
         if (!place) return;
         event.stopPropagation();
         event.preventDefault();
-        tap = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, place };
+        tap = { down: event, place };
+        indexTextBoxes(app);
       },
       true,
     );
+    // A drag that starts on a saved box opens it, and moves it on from there.
+    window.addEventListener(
+      "pointermove",
+      (event) => {
+        if (!tap || areaTool !== "text" || textBox) return;
+        const { down, place } = tap;
+        if (event.pointerId !== down.pointerId || !event.buttons) return;
+        if (Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) <= CLICK_SLOP) return;
+        // Just after a save, the boxes are still being read: the next move looks again.
+        if (!textBoxAt(app, place)) return;
+        tap = null;
+        openTextAt(app, place);
+        if (textBox) dragTextBox(app, textBox, down, "move");
+      },
+      true,
+    );
+    window.addEventListener("pointercancel", () => (tap = null), true);
     // The box opens in the click, where iPadOS shows the keyboard for it.
     window.addEventListener(
       "click",
@@ -6653,7 +6672,7 @@
         const pressed = tap;
         tap = null;
         if (!pressed || areaTool !== "text" || textBox) return;
-        if (Math.hypot(event.clientX - pressed.x, event.clientY - pressed.y) > CLICK_SLOP) return;
+        if (Math.hypot(event.clientX - pressed.down.clientX, event.clientY - pressed.down.clientY) > CLICK_SLOP) return;
         event.stopPropagation();
         indexTextBoxes(app);
         openTextAt(app, pressed.place);

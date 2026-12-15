@@ -2421,6 +2421,16 @@ dialog .buttonRow {
   cursor: move;
   pointer-events: auto;
   touch-action: none;
+
+  /*
+   * The frame reaches further than it shows, below the text and the handles,
+   * so that a press near it moves the box rather than closing it.
+   */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
 }
 
 .pdflionTextContent {
@@ -2684,6 +2694,10 @@ dialog .buttonRow {
 }
 
 @media (pointer: coarse) {
+  .pdflionTextBox::before {
+    inset: -16px;
+  }
+
   .pdflionTextHandle {
     width: 20px;
     height: 20px;
