@@ -325,6 +325,9 @@
    */
   const SHAPE_LIMITS = { shortest: 24, step: 3 };
 
+  /** How far apart the points along a polygon's sides are, in CSS pixels. */
+  const SHAPE_POINTS_STEP = 6;
+
   /**
    * A screenshot's pixels for each CSS pixel, at least, as on a Retina
    * screen, and its longest side, at most.
@@ -2514,8 +2517,10 @@
     }
     // Where the pointer went, since pdf.js leaves out points near the last,
     // or the shape, as moving on scaled it.
-    const { points } = held;
-    const shown = held.shape?.scaled ?? [points[0], points[1], points.at(-2) ?? 0, points.at(-1) ?? 0];
+    const { points, shape } = held;
+    const shown = shape
+      ? window.PDFLionGeometry.shapeStroke(shape.kind, shape.scaled, SHAPE_POINTS_STEP)
+      : [points[0], points[1], points.at(-2) ?? 0, points.at(-1) ?? 0];
     /** @type {number[]} */
     const ends = [];
     for (let i = 0; i + 1 < shown.length; i += 2) ends.push(...pdfPointIn(view, shown[i], shown[i + 1]));

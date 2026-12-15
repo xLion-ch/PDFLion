@@ -20,6 +20,7 @@ function loadGeometry() {
 const {
   isStraight,
   recognizeShape,
+  shapeStroke,
   resample,
   distanceToPolyline,
   hitsStroke,
@@ -421,5 +422,20 @@ describe("recognizeShape", () => {
     assert.equal(kind(around([[150, 0], [300, 60], [150, 120], [0, 60], [148, 3]], 2)), null);
     assert.equal(kind(around([[0, 0], [50, 100], [100, 0], [150, 100], [200, 0], [100, -50], [3, 2]], 2)), null);
     assert.equal(kind(oval(8, 8, { noise: 0 })), null);
+  });
+});
+
+describe("shapeStroke", () => {
+  it("gives a polygon points along its sides, and each corner twice, the last too", () => {
+    assertPoints(
+      shapeStroke("triangle", [0, 0, 10, 0, 10, 4, 0, 0], 5),
+      [0, 0, 5, 0, 10, 0, 10, 0, 10, 4, 10, 4, 20 / 3, 8 / 3, 10 / 3, 4 / 3, 0, 0, 0, 0],
+    );
+  });
+
+  it("leaves a circle's and an ellipse's points, with the last twice", () => {
+    for (const kind of ["circle", "ellipse"]) {
+      assertPoints(shapeStroke(kind, [0, 0, 10, 0, 10, 10, 0, 0], 5), [0, 0, 10, 0, 10, 10, 0, 0, 0, 0]);
+    }
   });
 });

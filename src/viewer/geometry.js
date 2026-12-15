@@ -522,6 +522,34 @@
   }
 
   /**
+   * The stroke that pdf.js draws as a shape's outline. pdf.js curves a
+   * stroke through the middles between its points, with the points
+   * themselves only pulling at it, and ends it at the last such middle: a
+   * rectangle's five points alone would come out as a blob, open along its
+   * last side. So a polygon's sides get points along them, also for an eraser
+   * that cuts one, and each corner twice, which makes it sharp, and any shape
+   * its last point twice, which closes it.
+   *
+   * @param {Shape["kind"]} kind
+   * @param {Points} points the shape's outline, closed
+   * @param {number} step how far apart the points along a side are, at most
+   * @returns {Float32Array}
+   */
+  function shapeStroke(kind, points, step) {
+    const count = pointCount(points);
+    const last = [points[2 * count - 2], points[2 * count - 1]];
+    if (kind === "circle" || kind === "ellipse") {
+      return Float32Array.from([...copy(points, count), ...last]);
+    }
+    const result = [];
+    for (let i = 0; i < count - 1; i++) {
+      // From its corner, which ended the side before too.
+      result.push(...resample(segment(points, i), step));
+    }
+    return Float32Array.from([...result, ...last]);
+  }
+
+  /**
    * @param {Points} points
    * @param {number} least
    * @returns {number[]} the points, less those closer than `least` to the
@@ -787,6 +815,7 @@
   window.PDFLionGeometry = Object.freeze({
     isStraight,
     recognizeShape,
+    shapeStroke,
     resample,
     distanceToPolyline,
     hitsStroke,

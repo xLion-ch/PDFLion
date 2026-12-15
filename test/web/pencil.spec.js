@@ -321,8 +321,10 @@ test("a closed pen stroke held still, jittering, becomes a rectangle", async ({ 
     const ui = PDFViewerApplication.pdfViewer._layerProperties.annotationEditorUIManager;
     return [...[...ui.getEditors(0)][0].serialize(true).paths.points[0]];
   });
-  // Four corners, and the first again.
-  expect(stroke).toHaveLength(10);
+  // Four corners, each twice in a row, which pdf.js draws sharp.
+  const corner = (/** @type {number} */ i) =>
+    i % 2 === 0 && i >= 2 && stroke[i] === stroke[i - 2] && stroke[i + 1] === stroke[i - 1];
+  expect(stroke.filter((_, i) => corner(i))).toHaveLength(4);
   expect(stroke.slice(0, 2)).toEqual(stroke.slice(-2));
 });
 

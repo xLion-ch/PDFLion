@@ -80,6 +80,40 @@ const editors = (page) =>
       })),
   );
 
+/**
+ * @param {number[]} points
+ * @returns {number[][]} a shape's corners: the points twice in a row
+ */
+const cornersOf = (points) =>
+  points.flatMap((x, i) =>
+    i % 2 === 0 && i >= 2 && x === points[i - 2] && points[i + 1] === points[i - 1]
+      ? [[x, points[i + 1]]]
+      : [],
+  );
+
+/**
+ * @param {Page} page
+ * @param {number[][]} places in PDF coordinates
+ * @returns {Promise<number>} how far the line pdf.js draws for the page's
+ *   last drawing is from the furthest of the places, in CSS pixels
+ */
+async function drawnAwayFrom(page, places) {
+  const points = await Promise.all(places.map(([x, y]) => toWindow(page, x, y)));
+  return page.evaluate((points) => {
+    const path = /** @type {SVGPathElement} */ (
+      [...document.querySelectorAll(".canvasWrapper svg.draw path")].at(-1)
+    );
+    const matrix = /** @type {DOMMatrix} */ (path.getScreenCTM());
+    const length = path.getTotalLength();
+    const drawn = Array.from({ length: 2001 }, (_, i) =>
+      path.getPointAtLength((i / 2000) * length).matrixTransform(matrix),
+    );
+    return Math.max(
+      ...points.map(([x, y]) => Math.min(...drawn.map((at) => Math.hypot(at.x - x, at.y - y)))),
+    );
+  }, points);
+}
+
 /** @param {Page} page @returns {Promise<boolean>} whether a line's ends show */
 const endsShown = (page) =>
   page.evaluate(() => {
@@ -141,12 +175,18 @@ test("a closed stroke held still becomes a rectangle, a triangle or a circle, as
   await draw(page, [[200, 503], [302, 500], [299, 652], [101, 648], [100, 498], [190, 502]], { hold: HOLD });
   await expect.poll(async () => (await editors(page)).length).toBe(1);
   const [rectangle] = (await editors(page))[0].points;
-  expect(rectangle).toHaveLength(10);
+  const corners = cornersOf(rectangle);
+  expect(corners).toHaveLength(4);
   for (const corner of [[100, 500], [300, 500], [300, 650], [100, 650]]) {
-    const at = (/** @type {number} */ i) => [rectangle[2 * i], rectangle[2 * i + 1]];
-    const found = [0, 1, 2, 3].some((i) => Math.hypot(at(i)[0] - corner[0], at(i)[1] - corner[1]) <= 4);
+    const found = corners.some(([x, y]) => Math.hypot(x - corner[0], y - corner[1]) <= 4);
     expect(found, `a corner near ${corner}`).toBe(true);
   }
+  // pdf.js draws it into its corners and along all its sides, not rounded.
+  const middles = corners.map(([x, y], i) => {
+    const [nextX, nextY] = corners[(i + 1) % 4];
+    return [(x + nextX) / 2, (y + nextY) / 2];
+  });
+  expect(await drawnAwayFrom(page, [...corners, ...middles])).toBeLessThan(2);
   // pdf.js's own drawing of the stroke went with it, and a shape has no ends.
   expect(await page.locator(".canvasWrapper svg.draw.pdflionStraightened").count()).toBe(0);
   await expect(page.locator("#pdflionLinePreview")).toBeHidden();
@@ -154,7 +194,9 @@ test("a closed stroke held still becomes a rectangle, a triangle or a circle, as
 
   await draw(page, [[350, 500], [425, 640], [500, 500], [355, 502]], { hold: HOLD });
   await expect.poll(async () => (await editors(page)).length).toBe(2);
-  expect((await editors(page))[1].points[0]).toHaveLength(8);
+  const triangle = cornersOf((await editors(page))[1].points[0]);
+  expect(triangle).toHaveLength(3);
+  expect(await drawnAwayFrom(page, triangle)).toBeLessThan(2);
 
   const circle = Array.from({ length: 25 }, (_, i) => {
     const angle = (2 * Math.PI * i) / 24;
